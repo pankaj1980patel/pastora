@@ -21,6 +21,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let s = state(app).settings();
     let open = MenuItem::with_id(app, "open", "Open Clipboard History", true, None::<&str>)?;
     let pins = MenuItem::with_id(app, "pins", "Pins", true, None::<&str>)?;
+    let notes = MenuItem::with_id(app, "notes", "Notes…", true, None::<&str>)?;
     let secure = MenuItem::with_id(app, "secure", "Secure Clips", true, None::<&str>)?;
     let pause = CheckMenuItem::with_id(app, "pause", "Pause Recording", true, s.is_paused(crate::db::now_ms()), None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "Lock Secure Clips", true, None::<&str>)?;
@@ -35,6 +36,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         &[
             &open,
             &pins,
+            &notes,
             &secure,
             &PredefinedMenuItem::separator(app)?,
             &pause,
@@ -63,6 +65,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => window::show_popup(app, Some("history")),
             "pins" => window::show_popup(app, Some("pins")),
+            "notes" => window::open_notes(app, None),
             "secure" => window::show_popup(app, Some("secure")),
             "pause" => actions::toggle_pause(app),
             "lock" => actions::lock_vault(app),

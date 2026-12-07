@@ -5,15 +5,17 @@ import { isMac, isMod, keys as keyText } from "../lib/shortcut";
 import { Banners } from "./Banners";
 import { HistoryList } from "./HistoryList";
 import { Icon } from "./Icon";
+import { NoteList } from "./NoteList";
 import { Onboarding } from "./Onboarding";
 import { PinList } from "./PinList";
 import { IconButton, Kbd, ToastMsg, Toasts } from "./ui";
 import { SecurePanel } from "./vault/SecurePanel";
 
-type Tab = "history" | "pins" | "secure";
+type Tab = "history" | "pins" | "notes" | "secure";
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: "history", label: "History", icon: "clock" },
   { id: "pins", label: "Pins", icon: "pin" },
+  { id: "notes", label: "Notes", icon: "note" },
   { id: "secure", label: "Secure", icon: "shield" },
 ];
 
@@ -133,7 +135,9 @@ export function Popup({ settings }: { settings: Settings }) {
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={tab === "history" ? "Search history…" : tab === "pins" ? "Search pins…" : "Search secure clips…"}
+              placeholder={
+                tab === "history" ? "Search history…" : tab === "pins" ? "Search pins…" : tab === "notes" ? "Search notes…" : "Search secure clips…"
+              }
               className="min-w-0 flex-1 bg-transparent text-[1.05rem] outline-none placeholder:text-neutral-400"
               spellCheck={false}
             />
@@ -189,6 +193,9 @@ export function Popup({ settings }: { settings: Settings }) {
         {tab === "pins" && (
           <PinList query={query} settings={settings} active onToast={toast} registerKeys={registerKeys} setModal={setModal} />
         )}
+        {tab === "notes" && (
+          <NoteList query={query} settings={settings} active onToast={toast} registerKeys={registerKeys} setModal={setModal} />
+        )}
         {tab === "secure" && visible && (
           <SecurePanel
             key={shownAt} // fresh state each time the popup opens
@@ -217,6 +224,15 @@ export function Popup({ settings }: { settings: Settings }) {
             <span>
               <Kbd>{keyText("⌘P")}</Kbd> pin
             </span>
+          ) : tab === "notes" ? (
+            <>
+              <span>
+                <Kbd>{keyText("⌘P")}</Kbd> pin
+              </span>
+              <span>
+                <Kbd>{keyText("⌘O")}</Kbd> window
+              </span>
+            </>
           ) : (
             <span>
               <Kbd>{keyText("⌥↑↓")}</Kbd> reorder

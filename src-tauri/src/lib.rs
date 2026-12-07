@@ -3,6 +3,7 @@ mod commands;
 mod db;
 mod history;
 mod keychain;
+mod notes;
 mod pins;
 mod platform;
 mod settings;
@@ -80,6 +81,15 @@ pub fn run() {
             commands::update_pin,
             commands::delete_pin,
             commands::reorder_pins,
+            commands::list_notes,
+            commands::add_note,
+            commands::update_note,
+            commands::delete_note,
+            commands::set_note_pinned,
+            commands::notes_folder,
+            commands::open_notes_folder,
+            commands::choose_notes_folder,
+            commands::open_notes_window,
             commands::vault_status,
             commands::vault_setup,
             commands::vault_unlock,

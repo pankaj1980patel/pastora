@@ -38,6 +38,7 @@ sha1 = "0.10"
 data-encoding = "2"
 keyring = { version = "3", features = ["apple-native"] }
 uuid = { version = "1", features = ["v4"] }
+trash = "5"
 log = "0.4"
 tauri-plugin-updater = "2"
 

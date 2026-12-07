@@ -72,6 +72,10 @@ pub struct Settings {
     pub show_source_app: bool,
     pub relative_time: bool,
 
+    // Notes
+    /// Folder holding the note files; empty = `~/Documents/Pastora Notes`.
+    pub notes_dir: String,
+
     pub onboarded: bool,
     /// Check GitHub once a day for a newer release.
     pub check_updates: bool,
@@ -115,6 +119,7 @@ impl Default for Settings {
             show_preview: true,
             show_source_app: true,
             relative_time: true,
+            notes_dir: String::new(),
             onboarded: false,
             check_updates: true,
             auto_download_updates: true,

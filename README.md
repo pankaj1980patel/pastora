@@ -51,6 +51,13 @@ Pastora runs in your Mac's menu bar and remembers everything you copy. Press **�
 - **Drag up or down to reorder**, or use `⌥↑` / `⌥↓`.
 - Give pins a label, edit their text, or create one from scratch.
 
+### 📝 Notes
+- Plain-text notes in their own popup tab: search them, then `↩` to paste or `⌘↩` to copy.
+- Each note is a `.txt` file in `~/Documents/Pastora Notes` (you can change the folder in Settings), so you can open, edit or sync your notes with any app.
+- **Pin** a note with `⌘P` to keep it at the top.
+- `⌘O` opens the resizable **Notes window**, where changes save as you type.
+- Deleted notes go to the Trash.
+
 ### 🔐 Secure Clips: an encrypted vault for credentials
 - **Templates** for Login, API Key, Card, Wi-Fi, Server/SSH, Secure Note, or Custom key/value fields.
 - **Unlock with Touch ID** or a master password.

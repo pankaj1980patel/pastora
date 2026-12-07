@@ -30,6 +30,15 @@ export interface Pin {
   createdAt: number;
 }
 
+export interface Note {
+  /** File name, e.g. `Groceries.txt`; also the note's id. */
+  name: string;
+  title: string;
+  body: string;
+  modifiedAt: number;
+  pinned: boolean;
+}
+
 export type FieldKind = "text" | "email" | "url" | "secret" | "totp" | "note";
 
 export interface Field {
@@ -118,6 +127,7 @@ export interface Settings {
   showPreview: boolean;
   showSourceApp: boolean;
   relativeTime: boolean;
+  notesDir: string;
   onboarded: boolean;
   checkUpdates: boolean;
   autoDownloadUpdates: boolean;
@@ -153,7 +163,8 @@ export const api = {
   deleteClip: (id: number) => invoke<void>("delete_clip", { id }),
   clearHistory: () => invoke<void>("clear_history"),
   useItem: (source: "history" | "pin", id: number, paste: boolean, plain?: string) =>
-    invoke<void>("use_item", { source, id, paste, plain: plain ?? null }),
+    invoke<void>("use_item", { source, id, paste, plain: plain ?? null, name: null }),
+  useNote: (name: string, paste: boolean) => invoke<void>("use_item", { source: "note", id: 0, paste, plain: null, name }),
   saveImage: (source: "history" | "pin", id: number, name: string) => invoke<boolean>("save_image", { source, id, name }),
   pinClip: (id: number) => invoke<number>("pin_clip", { id }),
   unpinClip: (id: number) => invoke<void>("unpin_clip", { id }),
@@ -164,6 +175,17 @@ export const api = {
     invoke<void>("update_pin", { id, label, content }),
   deletePin: (id: number) => invoke<void>("delete_pin", { id }),
   reorderPins: (ids: number[]) => invoke<void>("reorder_pins", { ids }),
+
+  listNotes: (query: string) => invoke<Note[]>("list_notes", { query }),
+  addNote: (title: string, body: string) => invoke<string>("add_note", { title, body }),
+  /** Returns the note's file name, which changes when the title does. */
+  updateNote: (name: string, title: string, body: string) => invoke<string>("update_note", { name, title, body }),
+  deleteNote: (name: string) => invoke<void>("delete_note", { name }),
+  setNotePinned: (name: string, pinned: boolean) => invoke<void>("set_note_pinned", { name, pinned }),
+  notesFolder: () => invoke<string>("notes_folder"),
+  openNotesFolder: () => invoke<void>("open_notes_folder"),
+  chooseNotesFolder: () => invoke<boolean>("choose_notes_folder"),
+  openNotesWindow: (name?: string) => invoke<void>("open_notes_window", { name: name ?? null }),
 
   vaultStatus: () => invoke<VaultStatus>("vault_status"),
   vaultSetup: (password: string) => invoke<void>("vault_setup", { password }),

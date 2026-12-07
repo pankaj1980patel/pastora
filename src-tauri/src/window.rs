@@ -7,6 +7,7 @@ use tauri::{LogicalSize, PhysicalPosition};
 
 pub const POPUP: &str = "popup";
 pub const SETTINGS: &str = "settings";
+pub const NOTES: &str = "notes";
 
 /// The app that had focus before the popup opened.
 static PREVIOUS_PID: AtomicI32 = AtomicI32::new(0);
@@ -250,6 +251,45 @@ pub fn open_settings(app: &AppHandle, section: Option<&str>) {
     if let Some(s) = section {
         let _ = app.emit_to(SETTINGS, "settings-section", s);
     }
+}
+
+/// Opens the resizable Notes window, optionally with one note selected.
+pub fn open_notes(app: &AppHandle, note: Option<&str>) {
+    hide_popup(app);
+    if let Some(w) = app.get_webview_window(NOTES) {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        if let Some(n) = note {
+            let _ = app.emit_to(NOTES, "notes-select", n);
+        }
+        return;
+    }
+    let url = match note {
+        Some(n) => format!("index.html?note={}", percent_encode(n)),
+        None => "index.html".to_string(),
+    };
+    let built = WebviewWindowBuilder::new(app, NOTES, WebviewUrl::App(url.into()))
+        .title("Pastora Notes")
+        .inner_size(900.0, 620.0)
+        .min_inner_size(600.0, 400.0)
+        .resizable(true)
+        .center()
+        .focused(true)
+        .build();
+    if let Ok(w) = built {
+        center_on_active_screen(app, &w);
+        let _ = w.set_focus();
+    }
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {

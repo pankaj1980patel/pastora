@@ -12,6 +12,7 @@ const SECTIONS = [
   { id: "history", label: "History", icon: "clock" },
   { id: "shortcuts", label: "Shortcuts", icon: "key" },
   { id: "paste", label: "Paste", icon: "paste" },
+  { id: "notes", label: "Notes", icon: "note" },
   { id: "secure", label: "Secure Clips", icon: "shield" },
   { id: "appearance", label: "Appearance", icon: "eye" },
   { id: "data", label: "Data & Privacy", icon: "file" },
@@ -69,6 +70,7 @@ export function SettingsWindow({ settings }: { settings: Settings }) {
         {section === "history" && <History s={settings} update={update} />}
         {section === "shortcuts" && <ShortcutsSection s={settings} update={update} />}
         {section === "paste" && <Paste s={settings} update={update} />}
+        {section === "notes" && <NotesSection s={settings} update={update} />}
         {section === "secure" && <Secure s={settings} update={update} />}
         {section === "appearance" && <Appearance s={settings} update={update} />}
         {section === "data" && <Data />}
@@ -124,6 +126,41 @@ function Select<T extends string | number>({ value, options, onChange }: { value
 }
 
 // ---------- sections ----------
+
+function NotesSection({ s, update }: { s: Settings; update: Update }) {
+  const [folder, setFolder] = useState("");
+  useEffect(() => {
+    api.notesFolder().then(setFolder);
+  }, [s.notesDir]);
+  return (
+    <>
+      <Group>
+        <Row
+          label="Notes folder"
+          hint={
+            <>
+              Each note is a plain <code>.txt</code> file here, so you can also open, edit or sync them with any app.
+              <div className="mt-1 break-all font-mono text-[11px]">{folder}</div>
+            </>
+          }
+        >
+          <Button onClick={() => api.chooseNotesFolder()}>Change…</Button>
+          <Button onClick={() => api.openNotesFolder()}>Show in Finder</Button>
+        </Row>
+        {s.notesDir && (
+          <Row label="Use the default folder" hint="Documents › Pastora Notes. Notes in the current folder stay where they are.">
+            <Button onClick={() => update({ notesDir: "" })}>Reset</Button>
+          </Row>
+        )}
+      </Group>
+      <Group>
+        <Row label="Notes window" hint="A larger, resizable window for writing notes. Changes save automatically.">
+          <Button onClick={() => api.openNotesWindow()}>Open Notes</Button>
+        </Row>
+      </Group>
+    </>
+  );
+}
 
 function General({ s, update }: { s: Settings; update: Update }) {
   return (

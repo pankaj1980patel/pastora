@@ -1,6 +1,7 @@
 //! Tauri commands called by the UI.
 use crate::db::now_ms;
 use crate::history::{self, Clip};
+use crate::notes::{self, Note};
 use crate::pins::{self, Pin};
 use crate::settings::{self, Settings};
 use crate::state::{emit, state, toast};
@@ -68,11 +69,14 @@ fn put_on_clipboard(app: &AppHandle, kind: &str, content: &str, image_path: Opti
 
 /// Puts a history item or pin on the clipboard. `paste` also presses Cmd+V in the previous app.
 #[tauri::command(async)]
-pub fn use_item(app: AppHandle, source: String, id: i64, paste: bool, plain: Option<String>) -> Res<()> {
+pub fn use_item(app: AppHandle, source: String, id: i64, paste: bool, plain: Option<String>, name: Option<String>) -> Res<()> {
     let st = state(&app);
     // `plain` lets the UI paste a transformed version (e.g. trimmed / UPPERCASE).
     if let Some(text) = plain {
         actions::write_plain(&app, &text);
+    } else if source == "note" {
+        let n = notes::read(&notes_dir(&app), name.as_deref().ok_or("Missing note name")?)?;
+        put_on_clipboard(&app, "text", &n.body, None)?;
     } else if source == "pin" {
         let p = pins::get(&st.db(), id).map_err(err)?.ok_or("Pin not found")?;
         put_on_clipboard(&app, &p.kind, &p.content, p.image_path.as_deref())?;
@@ -183,6 +187,85 @@ pub fn reorder_pins(app: AppHandle, ids: Vec<i64>) -> Res<()> {
     pins::reorder(&mut state(&app).db(), &ids).map_err(err)?;
     emit(&app, "pins-changed");
     Ok(())
+}
+
+// ---------------- Notes ----------------
+
+/// The folder holding note files: the setting, or `~/Documents/Pastora Notes`.
+pub fn notes_dir(app: &AppHandle) -> std::path::PathBuf {
+    let custom = state(app).settings().notes_dir;
+    if !custom.trim().is_empty() {
+        return std::path::PathBuf::from(custom.trim());
+    }
+    let base = app.path().document_dir().or_else(|_| app.path().home_dir()).unwrap_or_else(|_| state(app).data_dir.clone());
+    base.join("Pastora Notes")
+}
+
+#[tauri::command(async)]
+pub fn list_notes(app: AppHandle, query: String) -> Res<Vec<Note>> {
+    notes::list(&notes_dir(&app), &query)
+}
+
+#[tauri::command(async)]
+pub fn add_note(app: AppHandle, title: String, body: String) -> Res<String> {
+    if body.trim().is_empty() && title.trim().is_empty() {
+        return Err("Write something first".into());
+    }
+    let name = notes::create(&notes_dir(&app), &title, &body)?;
+    emit(&app, "notes-changed");
+    Ok(name)
+}
+
+/// Saves a note; returns its file name, which changes when the title does.
+#[tauri::command(async)]
+pub fn update_note(app: AppHandle, name: String, title: String, body: String) -> Res<String> {
+    let new_name = notes::update(&notes_dir(&app), &name, &title, &body)?;
+    emit(&app, "notes-changed");
+    Ok(new_name)
+}
+
+#[tauri::command(async)]
+pub fn delete_note(app: AppHandle, name: String) -> Res<()> {
+    notes::delete(&notes_dir(&app), &name)?;
+    emit(&app, "notes-changed");
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn set_note_pinned(app: AppHandle, name: String, pinned: bool) -> Res<()> {
+    notes::set_pinned(&notes_dir(&app), &name, pinned)?;
+    emit(&app, "notes-changed");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn notes_folder(app: AppHandle) -> String {
+    notes_dir(&app).to_string_lossy().into_owned()
+}
+
+#[tauri::command]
+pub fn open_notes_folder(app: AppHandle) -> Res<()> {
+    let dir = notes_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    platform::open_path(&dir);
+    Ok(())
+}
+
+/// Lets the user pick another notes folder. Returns false if they cancel.
+#[tauri::command(async)]
+pub fn choose_notes_folder(app: AppHandle) -> Res<bool> {
+    let dialog = app.dialog().file().set_directory(notes_dir(&app));
+    let picked = with_popup_modal(&app, || dialog.blocking_pick_folder());
+    let Some(dir) = picked.and_then(|p| p.into_path().ok()) else { return Ok(false) };
+    let mut s = state(&app).settings();
+    s.notes_dir = dir.to_string_lossy().into_owned();
+    apply_settings(&app, s)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn open_notes_window(app: AppHandle, name: Option<String>) {
+    window::open_notes(&app, name.as_deref());
 }
 
 // ---------------- Secure Clips ----------------
@@ -532,6 +615,9 @@ pub fn apply_settings(app: &AppHandle, mut new: Settings) -> Res<Settings> {
     if new.history_limit != old.history_limit || new.history_days != old.history_days {
         history::prune(&st.db(), new.history_limit, new.history_days, &st.images_dir).map_err(err)?;
         emit(app, "history-changed");
+    }
+    if new.notes_dir != old.notes_dir {
+        emit(app, "notes-changed");
     }
     window::apply_window_settings(app);
     tray::refresh(app);
