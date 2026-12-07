@@ -129,9 +129,14 @@ function Select<T extends string | number>({ value, options, onChange }: { value
 
 function NotesSection({ s, update }: { s: Settings; update: Update }) {
   const [folder, setFolder] = useState("");
+  const [error, setError] = useState("");
   useEffect(() => {
-    api.notesFolder().then(setFolder);
+    api.notesFolder().then(setFolder, (e) => setError(errorText(e)));
   }, [s.notesDir]);
+  const run = (f: () => Promise<unknown>) => () => {
+    setError("");
+    f().catch((e) => setError(errorText(e)));
+  };
   return (
     <>
       <Group>
@@ -141,11 +146,12 @@ function NotesSection({ s, update }: { s: Settings; update: Update }) {
             <>
               Each note is a plain <code>.txt</code> file here, so you can also open, edit or sync them with any app.
               <div className="mt-1 break-all font-mono text-[11px]">{folder}</div>
+              {error && <div className="mt-1 text-red-600 dark:text-red-400">{error}</div>}
             </>
           }
         >
-          <Button onClick={() => api.chooseNotesFolder()}>Change…</Button>
-          <Button onClick={() => api.openNotesFolder()}>Show in Finder</Button>
+          <Button onClick={run(api.chooseNotesFolder)}>Change…</Button>
+          <Button onClick={run(api.openNotesFolder)}>Show in Finder</Button>
         </Row>
         {s.notesDir && (
           <Row label="Use the default folder" hint="Documents › Pastora Notes. Notes in the current folder stay where they are.">
@@ -155,7 +161,7 @@ function NotesSection({ s, update }: { s: Settings; update: Update }) {
       </Group>
       <Group>
         <Row label="Notes window" hint="A larger, resizable window for writing notes. Changes save automatically.">
-          <Button onClick={() => api.openNotesWindow()}>Open Notes</Button>
+          <Button onClick={run(() => api.openNotesWindow())}>Open Notes</Button>
         </Row>
       </Group>
     </>

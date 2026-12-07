@@ -3,6 +3,7 @@ import { api, errorText, Note, Settings } from "../lib/api";
 import { showContextMenu } from "../lib/contextMenu";
 import { useEvent } from "../lib/hooks";
 import { isMod, keys } from "../lib/shortcut";
+import { saveNote } from "../lib/notes";
 import { useListNav } from "../lib/useListNav";
 import { ClipRow, Empty, Preview, RowData } from "./ClipRow";
 import { Icon } from "./Icon";
@@ -174,9 +175,9 @@ export function NoteList({ query, settings, active, onToast, registerKeys, setMo
         <NoteEditor
           note={editing === "new" ? null : editing}
           onClose={() => setEditing(null)}
-          onSaved={() => {
+          onSaved={(notice) => {
             setEditing(null);
-            onToast("Saved");
+            onToast(notice ?? "Saved");
           }}
         />
       )}
@@ -185,16 +186,21 @@ export function NoteList({ query, settings, active, onToast, registerKeys, setMo
 }
 
 /** Quick editor inside the popup. The Notes window is the roomy one. */
-function NoteEditor({ note, onClose, onSaved }: { note: Note | null; onClose: () => void; onSaved: () => void }) {
+function NoteEditor({ note, onClose, onSaved }: { note: Note | null; onClose: () => void; onSaved: (notice?: string) => void }) {
   const [title, setTitle] = useState(note?.title ?? "");
   const [body, setBody] = useState(note?.body ?? "");
   const [error, setError] = useState("");
 
   const save = async () => {
     try {
-      if (note) await api.updateNote(note.name, title, body);
-      else await api.addNote(title, body);
-      onSaved();
+      const r = await saveNote({
+        name: note?.name ?? null,
+        title,
+        savedTitle: note?.title ?? "",
+        body,
+        modifiedAt: note?.modifiedAt ?? null,
+      });
+      onSaved(r.notice);
     } catch (e) {
       setError(errorText(e));
     }

@@ -4,31 +4,29 @@ import { api, errorText, Note, Settings } from "../lib/api";
 import { showContextMenu } from "../lib/contextMenu";
 import { firstLine, relativeTime, absoluteTime } from "../lib/format";
 import { useEvent } from "../lib/hooks";
+import { NoteDraft, saveNote } from "../lib/notes";
 import { isMod, keys } from "../lib/shortcut";
 import { Icon } from "./Icon";
 import { Button, IconButton } from "./ui";
-
-/** The note being edited. `name` is null until a new note is first saved. */
-interface Draft {
-  name: string | null;
-  title: string;
-  body: string;
-}
 
 type Status = "saved" | "saving" | "error";
 
 const AUTOSAVE_MS = 700;
 
+const fromNote = (n: Note): NoteDraft => ({ name: n.name, title: n.title, savedTitle: n.title, body: n.body, modifiedAt: n.modifiedAt });
+
 /** The resizable Notes window: list on the left, an autosaving editor on the right. */
 export function NotesWindow({ settings }: { settings: Settings }) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [query, setQuery] = useState("");
-  const [draft, setDraftState] = useState<Draft | null>(null);
+  const [draft, setDraftState] = useState<NoteDraft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState<Status>("saved");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
-  const draftRef = useRef<Draft | null>(null);
+  const draftRef = useRef<NoteDraft | null>(null);
+  const draftKey = useRef(0); // bumped when another note is opened, so a late save result is ignored
   const dirtyRef = useRef(false);
   const version = useRef(0); // bumped on every edit, so a finished save knows if more typing happened
   const chain = useRef<Promise<void>>(Promise.resolve()); // saves run one after another
@@ -38,13 +36,21 @@ export function NotesWindow({ settings }: { settings: Settings }) {
   const bodyInput = useRef<HTMLTextAreaElement>(null);
   const wanted = useRef<string | null>(new URLSearchParams(location.search).get("note"));
 
-  const setDraft = (d: Draft | null) => {
+  const setDraft = (d: NoteDraft | null) => {
     draftRef.current = d;
     setDraftState(d);
   };
   const markDirty = (v: boolean) => {
     dirtyRef.current = v;
     setDirty(v);
+  };
+  /** Shows another note (or none) in the editor. */
+  const show = (d: NoteDraft | null) => {
+    draftKey.current++;
+    setDraft(d);
+    markDirty(false);
+    setNotice("");
+    setError("");
   };
 
   // ---------- loading ----------
@@ -56,18 +62,24 @@ export function NotesWindow({ settings }: { settings: Settings }) {
       const rows = await api.listNotes(query);
       if (id !== req.current) return;
       setNotes(rows);
-      const d = draftRef.current;
       if (wanted.current) {
         const n = rows.find((r) => r.name === wanted.current);
         wanted.current = null;
-        if (n) return openNote(n, false);
+        if (n) return openNote(n);
       }
+      const d = draftRef.current;
       if (d?.name && !dirtyRef.current) {
-        // Pick up edits made outside Pastora, unless the user is typing.
         const n = rows.find((r) => r.name === d.name);
-        if (n && (n.body !== d.body || n.title !== d.title)) setDraft({ name: n.name, title: n.title, body: n.body });
+        if (n) {
+          // Changed in another app or by sync: show the new text (only while nothing is unsaved).
+          if (n.modifiedAt !== d.modifiedAt) show(fromNote(n));
+        } else if (!query) {
+          // Its file is gone (deleted or moved outside Pastora, or the notes folder changed).
+          show(rows[0] ? fromNote(rows[0]) : null);
+        }
+        // Unsaved edits are kept: the save puts them in a new file (see saveNote).
       }
-      if (!d && rows.length > 0 && !query) setDraft({ name: rows[0].name, title: rows[0].title, body: rows[0].body });
+      if (!draftRef.current && rows.length > 0 && !query) show(fromNote(rows[0]));
     } catch (e) {
       if (id === req.current) setError(errorText(e));
     }
@@ -82,6 +94,16 @@ export function NotesWindow({ settings }: { settings: Settings }) {
     load();
   });
 
+  // Another notes folder: start from its list (unsaved edits are still saved, as a new note there).
+  const folder = useRef(settings.notesDir);
+  useEffect(() => {
+    if (folder.current === settings.notesDir) return;
+    folder.current = settings.notesDir;
+    if (!dirtyRef.current) show(null);
+    setQuery("");
+    load();
+  }, [settings.notesDir]);
+
   // ---------- saving ----------
 
   /** Saves the current draft now (queued behind any save already running). */
@@ -90,19 +112,20 @@ export function NotesWindow({ settings }: { settings: Settings }) {
     chain.current = chain.current.then(async () => {
       const d = draftRef.current;
       if (!d || !dirtyRef.current) return;
+      if (!d.name && !d.title.trim() && !d.body.trim()) return markDirty(false); // empty new note
       const v = version.current;
+      const key = draftKey.current;
       setStatus("saving");
       try {
-        let name: string | null = d.name;
-        if (name) name = await api.updateNote(name, d.title, d.body);
-        else if (d.title.trim() || d.body.trim()) name = await api.addNote(d.title, d.body);
-        // Keep the (possibly renamed) file name, without losing anything typed meanwhile.
-        if (draftRef.current === d || draftRef.current?.name === d.name) {
-          const cur = draftRef.current!;
-          draftRef.current = { ...cur, name };
-          setDraftState(draftRef.current);
+        const r = await saveNote(d);
+        if (key === draftKey.current && draftRef.current) {
+          // Keep the file name and modified time for the next save, without losing anything typed meanwhile.
+          const cur = draftRef.current;
+          const title = r.title ?? (cur.title === d.title ? d.title : cur.title);
+          setDraft({ ...cur, name: r.name, modifiedAt: r.modifiedAt, savedTitle: r.title ?? d.title, title });
+          if (v === version.current) markDirty(false);
         }
-        if (v === version.current) markDirty(false);
+        if (r.notice) setNotice(r.notice);
         setStatus("saved");
         setError("");
       } catch (e) {
@@ -134,7 +157,7 @@ export function NotesWindow({ settings }: { settings: Settings }) {
     };
   }, [load]);
 
-  const edit = (patch: Partial<Draft>) => {
+  const edit = (patch: Partial<NoteDraft>) => {
     if (!draftRef.current) return;
     version.current++;
     setDraft({ ...draftRef.current, ...patch });
@@ -143,46 +166,43 @@ export function NotesWindow({ settings }: { settings: Settings }) {
 
   // ---------- actions ----------
 
-  const openNote = async (n: Note, save = true) => {
-    if (save) await flush();
-    if (draftRef.current?.name === n.name && dirtyRef.current) return;
-    setDraft({ name: n.name, title: n.title, body: n.body });
-    markDirty(false);
+  const openNote = async (n: Note) => {
+    await flush();
+    if (draftRef.current?.name === n.name && dirtyRef.current) return; // still typing in it
+    show(fromNote(n));
   };
 
   const newNote = async () => {
     await flush();
     setQuery("");
-    setDraft({ name: null, title: "", body: "" });
-    markDirty(false);
+    show({ name: null, title: "", savedTitle: "", body: "", modifiedAt: null });
     requestAnimationFrame(() => titleInput.current?.focus());
   };
 
   const fail = (e: unknown) => setError(errorText(e));
 
-  const togglePin = async (n: { name: string | null; pinned?: boolean }) => {
+  /** `name` may be outdated if a save just renamed the open note. */
+  const currentName = (name: string | null) => (name !== null && name === draft?.name ? draftRef.current?.name ?? name : name);
+
+  const togglePin = async (n: { name: string | null }) => {
+    const wasOpen = n.name === draft?.name;
     await flush();
-    const name = n.name === draft?.name ? draftRef.current?.name : n.name;
+    const name = wasOpen ? draftRef.current?.name : n.name;
     if (!name) return;
     const pinned = notes.find((x) => x.name === name)?.pinned ?? false;
     api.setNotePinned(name, !pinned).catch(fail);
   };
 
   const remove = async (name: string | null) => {
-    if (!name) {
-      setDraft(null);
-      markDirty(false);
-      return;
-    }
+    if (!name) return show(null);
     await flush();
-    const target = name === draft?.name ? draftRef.current?.name ?? name : name;
+    const target = currentName(name)!;
     const i = notes.findIndex((x) => x.name === target);
     try {
       await api.deleteNote(target);
       if (draftRef.current?.name === target) {
         const next = notes[i + 1] ?? notes[i - 1];
-        setDraft(next ? { name: next.name, title: next.title, body: next.body } : null);
-        markDirty(false);
+        show(next ? fromNote(next) : null);
       }
     } catch (e) {
       fail(e);
@@ -362,6 +382,12 @@ export function NotesWindow({ settings }: { settings: Settings }) {
             {error && (
               <div className="flex items-center gap-2 bg-red-500/10 px-4 py-1.5 text-red-600 dark:text-red-400">
                 <Icon name="x" size={13} /> {error}
+              </div>
+            )}
+            {notice && (
+              <div className="flex items-center gap-2 bg-amber-400/15 px-4 py-1.5 text-amber-800 dark:text-amber-300">
+                <span className="min-w-0 flex-1">{notice}</span>
+                <IconButton icon="x" title="Dismiss" onClick={() => setNotice("")} />
               </div>
             )}
             <textarea

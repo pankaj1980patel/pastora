@@ -39,6 +39,11 @@ export interface Note {
   pinned: boolean;
 }
 
+export interface NoteSaved {
+  name: string;
+  modifiedAt: number;
+}
+
 export type FieldKind = "text" | "email" | "url" | "secret" | "totp" | "note";
 
 export interface Field {
@@ -163,8 +168,7 @@ export const api = {
   deleteClip: (id: number) => invoke<void>("delete_clip", { id }),
   clearHistory: () => invoke<void>("clear_history"),
   useItem: (source: "history" | "pin", id: number, paste: boolean, plain?: string) =>
-    invoke<void>("use_item", { source, id, paste, plain: plain ?? null, name: null }),
-  useNote: (name: string, paste: boolean) => invoke<void>("use_item", { source: "note", id: 0, paste, plain: null, name }),
+    invoke<void>("use_item", { source, id, paste, plain: plain ?? null }),
   saveImage: (source: "history" | "pin", id: number, name: string) => invoke<boolean>("save_image", { source, id, name }),
   pinClip: (id: number) => invoke<number>("pin_clip", { id }),
   unpinClip: (id: number) => invoke<void>("unpin_clip", { id }),
@@ -177,9 +181,11 @@ export const api = {
   reorderPins: (ids: number[]) => invoke<void>("reorder_pins", { ids }),
 
   listNotes: (query: string) => invoke<Note[]>("list_notes", { query }),
-  addNote: (title: string, body: string) => invoke<string>("add_note", { title, body }),
-  /** Returns the note's file name, which changes when the title does. */
-  updateNote: (name: string, title: string, body: string) => invoke<string>("update_note", { name, title, body }),
+  useNote: (name: string, paste: boolean) => invoke<void>("use_note", { name, paste }),
+  addNote: (title: string, body: string) => invoke<NoteSaved>("add_note", { title, body }),
+  /** `title` only when the user changed it (renames the file). Use `saveNote` (lib/notes.ts) to also handle conflicts. */
+  updateNote: (name: string, title: string | null, body: string, expectedModified: number | null) =>
+    invoke<NoteSaved>("update_note", { name, title, body, expectedModified }),
   deleteNote: (name: string) => invoke<void>("delete_note", { name }),
   setNotePinned: (name: string, pinned: boolean) => invoke<void>("set_note_pinned", { name, pinned }),
   notesFolder: () => invoke<string>("notes_folder"),

@@ -1,7 +1,7 @@
 //! Tauri commands called by the UI.
 use crate::db::now_ms;
 use crate::history::{self, Clip};
-use crate::notes::{self, Note};
+use crate::notes::{self, Note, Saved};
 use crate::pins::{self, Pin};
 use crate::settings::{self, Settings};
 use crate::state::{emit, state, toast};
@@ -69,14 +69,11 @@ fn put_on_clipboard(app: &AppHandle, kind: &str, content: &str, image_path: Opti
 
 /// Puts a history item or pin on the clipboard. `paste` also presses Cmd+V in the previous app.
 #[tauri::command(async)]
-pub fn use_item(app: AppHandle, source: String, id: i64, paste: bool, plain: Option<String>, name: Option<String>) -> Res<()> {
+pub fn use_item(app: AppHandle, source: String, id: i64, paste: bool, plain: Option<String>) -> Res<()> {
     let st = state(&app);
     // `plain` lets the UI paste a transformed version (e.g. trimmed / UPPERCASE).
     if let Some(text) = plain {
         actions::write_plain(&app, &text);
-    } else if source == "note" {
-        let n = notes::read(&notes_dir(&app), name.as_deref().ok_or("Missing note name")?)?;
-        put_on_clipboard(&app, "text", &n.body, None)?;
     } else if source == "pin" {
         let p = pins::get(&st.db(), id).map_err(err)?.ok_or("Pin not found")?;
         put_on_clipboard(&app, &p.kind, &p.content, p.image_path.as_deref())?;
@@ -206,22 +203,32 @@ pub fn list_notes(app: AppHandle, query: String) -> Res<Vec<Note>> {
     notes::list(&notes_dir(&app), &query)
 }
 
+/// Puts a note's text on the clipboard. `paste` also presses Cmd+V in the previous app.
 #[tauri::command(async)]
-pub fn add_note(app: AppHandle, title: String, body: String) -> Res<String> {
+pub fn use_note(app: AppHandle, name: String, paste: bool) -> Res<()> {
+    let n = notes::read(&notes_dir(&app), &name)?;
+    put_on_clipboard(&app, "text", &n.body, None)?;
+    actions::deliver(&app, paste && state(&app).settings().auto_paste);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn add_note(app: AppHandle, title: String, body: String) -> Res<Saved> {
     if body.trim().is_empty() && title.trim().is_empty() {
         return Err("Write something first".into());
     }
-    let name = notes::create(&notes_dir(&app), &title, &body)?;
+    let saved = notes::create(&notes_dir(&app), &title, &body)?;
     emit(&app, "notes-changed");
-    Ok(name)
+    Ok(saved)
 }
 
-/// Saves a note; returns its file name, which changes when the title does.
+/// Saves a note. `title` only when the user changed it (renames the file). Fails with
+/// `NOTE_CONFLICT` if the file changed since `expected_modified`, or `NOTE_GONE` if it's gone.
 #[tauri::command(async)]
-pub fn update_note(app: AppHandle, name: String, title: String, body: String) -> Res<String> {
-    let new_name = notes::update(&notes_dir(&app), &name, &title, &body)?;
+pub fn update_note(app: AppHandle, name: String, title: Option<String>, body: String, expected_modified: Option<i64>) -> Res<Saved> {
+    let saved = notes::update(&notes_dir(&app), &name, title.as_deref(), &body, expected_modified)?;
     emit(&app, "notes-changed");
-    Ok(new_name)
+    Ok(saved)
 }
 
 #[tauri::command(async)]

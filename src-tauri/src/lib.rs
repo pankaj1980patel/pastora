@@ -82,6 +82,7 @@ pub fn run() {
             commands::delete_pin,
             commands::reorder_pins,
             commands::list_notes,
+            commands::use_note,
             commands::add_note,
             commands::update_note,
             commands::delete_note,
