@@ -113,6 +113,7 @@ pub fn run() {
             commands::vault_reset,
             commands::get_settings,
             commands::failed_shortcuts,
+            commands::default_shortcuts,
             commands::set_settings,
             commands::reset_shortcuts,
             commands::pause_recording,

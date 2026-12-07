@@ -86,6 +86,14 @@ export function acceleratorFromEvent(e: KeyboardEvent): string | null {
   return [...mods, e.code].join("+");
 }
 
+/**
+ * ⌘ on macOS, Ctrl elsewhere. For commands that also run while typing: on a Mac, Ctrl+P / Ctrl+N
+ * / Ctrl+A… move the cursor in text fields and must keep doing that.
+ */
+export function isCmd(e: KeyboardEvent | React.KeyboardEvent) {
+  return isMac ? e.metaKey : e.ctrlKey;
+}
+
 /** Whether the event matches "mod+key" for in-popup keys. */
 export function isMod(e: KeyboardEvent | React.KeyboardEvent) {
   return e.metaKey || e.ctrlKey;

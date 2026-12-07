@@ -15,6 +15,9 @@ const META: &str = ".pastora.json";
 /// Larger files are skipped: notes are short text, not documents.
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_TITLE: usize = 100;
+/// File names are limited to 255 bytes; leave room for " 9999.txt". Non-English titles take
+/// 2–4 bytes a character, so characters alone aren't a safe limit.
+const MAX_TITLE_BYTES: usize = 200;
 
 type Res<T> = Result<T, String>;
 
@@ -97,7 +100,16 @@ fn clean_title(title: &str, body: &str) -> String {
             .collect();
         let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
         let s = s.trim_start_matches('.').trim().to_string();
-        s.chars().take(MAX_TITLE).collect::<String>().trim().to_string()
+        let mut out = String::new();
+        for c in s.chars().take(MAX_TITLE) {
+            if out.len() + c.len_utf8() > MAX_TITLE_BYTES {
+                break; // only between characters
+            }
+            out.push(c);
+        }
+        // Windows (and Windows-formatted drives or sync) drops trailing dots and spaces.
+        let out = out.trim_end_matches(['.', ' ']).to_string();
+        avoid_reserved(out)
     };
     let t = pick(title);
     if !t.is_empty() {
@@ -108,6 +120,22 @@ fn clean_title(title: &str, body: &str) -> String {
         "Untitled".into()
     } else {
         first
+    }
+}
+
+/// Windows can't create files named CON, NUL, COM1… (with any extension), so notes synced or
+/// opened there would break. Such titles get a trailing "_".
+fn avoid_reserved(stem: String) -> String {
+    let base = stem.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (base.len() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && base.as_bytes()[3].is_ascii_digit()
+            && base.as_bytes()[3] != b'0');
+    if reserved {
+        format!("{stem}_")
+    } else {
+        stem
     }
 }
 
@@ -615,5 +643,31 @@ mod tests {
         fs::write(d.join("A.txt"), "new and longer").unwrap();
         assert_eq!(list(&d, "").unwrap()[0].body, "new and longer");
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn long_non_english_titles_fit_a_file_name() {
+        let d = temp_dir();
+        let title = "日本語のタイトル".repeat(12); // 96 characters, 288 bytes
+        let s = create(&d, &title, "body").unwrap();
+        assert!(s.name.len() <= 255 - " 9999".len());
+        assert!(title.starts_with(title_of(&s.name)));
+        // Same title again still fits, with its suffix.
+        let s2 = create(&d, &title, "body").unwrap();
+        assert!(s2.name.ends_with(" 2.txt"));
+        let r = update(&d, &s.name, Some(&"é".repeat(150)), "body", None).unwrap();
+        assert!(r.name.len() <= 255);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn windows_reserved_names_are_avoided() {
+        assert_eq!(clean_title("CON", ""), "CON_");
+        assert_eq!(clean_title("nul", ""), "nul_");
+        assert_eq!(clean_title("com1", ""), "com1_");
+        assert_eq!(clean_title("LPT9.notes", ""), "LPT9.notes_");
+        assert_eq!(clean_title("COM0", ""), "COM0");
+        assert_eq!(clean_title("Console", ""), "Console");
+        assert_eq!(clean_title("Notes...", ""), "Notes");
     }
 }

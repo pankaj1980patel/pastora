@@ -597,6 +597,12 @@ fn shortcut_values(s: &crate::settings::Shortcuts) -> Vec<String> {
     vec![open_popup, open_pins, open_secure, lock_vault, toggle_pause, open_notes, open_notes_window]
 }
 
+/// The default global shortcuts (Settings doesn't warn about those: they were chosen on purpose).
+#[tauri::command]
+pub fn default_shortcuts() -> crate::settings::Shortcuts {
+    Default::default()
+}
+
 /// Shortcuts that couldn't be registered because another app holds them.
 #[tauri::command]
 pub fn failed_shortcuts(app: AppHandle) -> Vec<String> {

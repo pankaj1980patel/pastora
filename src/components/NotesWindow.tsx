@@ -5,7 +5,7 @@ import { showContextMenu } from "../lib/contextMenu";
 import { firstLine, relativeTime, absoluteTime } from "../lib/format";
 import { useEvent } from "../lib/hooks";
 import { NoteDraft, saveNote } from "../lib/notes";
-import { isMod, keys } from "../lib/shortcut";
+import { isCmd, keys } from "../lib/shortcut";
 import { Icon } from "./Icon";
 import { Button, IconButton } from "./ui";
 
@@ -312,15 +312,18 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
 
   // ---------- keys ----------
 
-  /** Keys shared by both places. Returns true when handled. */
-  const commonKey = (e: KeyboardEvent, typing: boolean): boolean => {
+  /**
+   * Keys shared by both places. Returns true when handled. `typing`: focus is in a text field,
+   * so arrows and ⌘⌫ belong to it. `canDelete`: ⌘⌫ may move the open note to the Trash.
+   */
+  const commonKey = (e: KeyboardEvent, typing: boolean, canDelete = !typing): boolean => {
     const k = e.key.toLowerCase();
-    if (isMod(e) && k === "n") return void newNote(), true;
-    if (isMod(e) && k === "s") return void flush(), true;
-    if (isMod(e) && e.key === "\\") return setCollapsed((c) => !c), true;
-    if (isMod(e) && e.shiftKey && k === "c") return void copy(), true;
-    if (isMod(e) && k === "p" && draftRef.current) return void togglePin(draftRef.current), true;
-    if (!typing && isMod(e) && (e.key === "Backspace" || e.key === "Delete") && draftRef.current) {
+    if (isCmd(e) && k === "n") return void newNote(), true;
+    if (isCmd(e) && k === "s") return void flush(), true;
+    if (isCmd(e) && e.key === "\\") return setCollapsed((c) => !c), true;
+    if (isCmd(e) && e.shiftKey && k === "c") return void copy(), true;
+    if (isCmd(e) && k === "p" && draftRef.current) return void togglePin(draftRef.current), true;
+    if (canDelete && isCmd(e) && (e.key === "Backspace" || e.key === "Delete") && draftRef.current) {
       return void remove(draftRef.current.name), true;
     }
     if (!typing && (e.key === "ArrowDown" || e.key === "ArrowUp")) return step(e.key === "ArrowDown" ? 1 : -1), true;
@@ -334,13 +337,13 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
       if (e.isComposing || e.keyCode === 229) return;
       const typing = ["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement | null)?.tagName ?? "");
       const k = e.key.toLowerCase();
-      if (isMod(e) && k === "f") {
+      if (isCmd(e) && k === "f") {
         e.preventDefault();
         setCollapsed(false);
         requestAnimationFrame(() => search.current?.focus());
         return;
       }
-      if (isMod(e) && k === "w") return e.preventDefault(), void flush().then(() => getCurrentWindow().close());
+      if (isCmd(e) && k === "w") return e.preventDefault(), void flush().then(() => getCurrentWindow().close());
       if (commonKey(e, typing)) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
@@ -360,13 +363,15 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
         void flush();
         return true;
       }
-      if (isMod(e) && e.key === "Enter") return void use(false), true;
-      if (isMod(e) && k === "o") return openInWindow(), true;
-      if (commonKey(e, editing)) return true;
+      if (isCmd(e) && e.key === "Enter") return void use(false), true;
+      if (isCmd(e) && k === "o") return openInWindow(), true;
+      // The popup's search box keeps focus while browsing. With text in it, ⌘⌫ clears the line
+      // (macOS): it must never trash the open note, which usually has nothing to do with it.
+      if (commonKey(e, editing, !editing && !popup.query)) return true;
       if (editing) return false;
       if (e.key === "Enter") return void use(true), true;
-      if (isMod(e) && k === "e") return bodyInput.current?.focus(), true;
-      if (isMod(e) && /^[1-9]$/.test(e.key)) {
+      if (isCmd(e) && k === "e") return bodyInput.current?.focus(), true;
+      if (isCmd(e) && /^[1-9]$/.test(e.key)) {
         const n = notes[Number(e.key) - 1];
         if (n) void pasteNote(n);
         return true;

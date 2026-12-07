@@ -427,6 +427,12 @@ function ShortcutsSection({ s, update }: { s: Settings; update: Update }) {
   const all = Object.values(s.shortcuts).filter(Boolean);
   // Shortcuts another app holds: they were skipped, the others still work.
   const [taken, setTaken] = useState<string[]>([]);
+  // Pastora's own defaults get no clash warning: they were chosen on purpose, and a warning on
+  // something nobody changed teaches people to ignore the real ones.
+  const [defaults, setDefaults] = useState<Shortcuts | null>(null);
+  useEffect(() => {
+    api.defaultShortcuts().then(setDefaults).catch(() => {});
+  }, []);
   useEffect(() => {
     api.failedShortcuts().then(setTaken).catch(() => setTaken([]));
   }, [s.shortcuts]);
@@ -440,6 +446,7 @@ function ShortcutsSection({ s, update }: { s: Settings; update: Update }) {
             ) : s.shortcuts[key] && taken.includes(s.shortcuts[key]) ? (
               <span className="max-w-[14rem] text-right text-[12px] leading-tight text-red-500">Another app uses this, so it doesn't work. Pick another.</span>
             ) : (
+              defaults && s.shortcuts[key] !== defaults[key] &&
               shortcutConflict(s.shortcuts[key]) && (
                 <span className="max-w-[14rem] text-right text-[12px] leading-tight text-amber-600 dark:text-amber-400">
                   {shortcutConflict(s.shortcuts[key])}

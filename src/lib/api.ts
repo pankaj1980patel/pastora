@@ -225,6 +225,7 @@ export const api = {
   vaultReset: () => invoke<void>("vault_reset"),
 
   failedShortcuts: () => invoke<string[]>("failed_shortcuts"),
+  defaultShortcuts: () => invoke<Shortcuts>("default_shortcuts"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<Settings>("set_settings", { settings }),
   resetShortcuts: () => invoke<Settings>("reset_shortcuts"),
