@@ -37,11 +37,15 @@ export interface Note {
   body: string;
   modifiedAt: number;
   pinned: boolean;
+  /** Not UTF-8 text: shown, but saving would damage it. */
+  readOnly: boolean;
 }
 
 export interface NoteSaved {
   name: string;
   modifiedAt: number;
+  /** The text was saved, but the file couldn't be renamed to the new title. */
+  renameError?: string;
 }
 
 export type FieldKind = "text" | "email" | "url" | "secret" | "totp" | "note";
@@ -220,6 +224,7 @@ export const api = {
   vaultImport: (path: string, password: string) => invoke<number>("vault_import", { path, password }),
   vaultReset: () => invoke<void>("vault_reset"),
 
+  failedShortcuts: () => invoke<string[]>("failed_shortcuts"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (settings: Settings) => invoke<Settings>("set_settings", { settings }),
   resetShortcuts: () => invoke<Settings>("reset_shortcuts"),

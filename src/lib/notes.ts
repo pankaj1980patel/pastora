@@ -9,6 +9,8 @@ export interface NoteDraft {
   body: string;
   /** The file's modified time when loaded or last saved (null for a new note). */
   modifiedAt: number | null;
+  /** Not UTF-8 text: shown, never saved. */
+  readOnly?: boolean;
 }
 
 export const titleOf = (name: string) => name.replace(/\.txt$/, "");
@@ -16,6 +18,8 @@ export const titleOf = (name: string) => name.replace(/\.txt$/, "");
 export interface SaveResult extends NoteSaved {
   /** The title the note now has, when the save had to change it (a conflicted copy). */
   title?: string;
+  /** The title the file name now matches, when it isn't the one typed (a failed rename). */
+  savedTitle?: string;
   /** Something the user should know, e.g. their text went to a new file. */
   notice?: string;
 }
@@ -30,7 +34,12 @@ export async function saveNote(d: NoteDraft): Promise<SaveResult> {
   if (!d.name) return api.addNote(d.title, d.body);
   const was = d.savedTitle || titleOf(d.name);
   try {
-    return await api.updateNote(d.name, d.title !== d.savedTitle ? d.title : null, d.body, d.modifiedAt);
+    const r = await api.updateNote(d.name, d.title !== d.savedTitle ? d.title : null, d.body, d.modifiedAt);
+    if (r.renameError) {
+      // The text is saved; the file kept its name, so the rename is tried again on the next save.
+      return { ...r, savedTitle: r.name === d.name ? d.savedTitle : titleOf(r.name), notice: r.renameError };
+    }
+    return r;
   } catch (e) {
     const code = errorText(e);
     if (code === "NOTE_GONE") {

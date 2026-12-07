@@ -233,7 +233,6 @@ export function Popup({ settings }: { settings: Settings }) {
               <span>
                 <Kbd>{keyText("⌘O")}</Kbd> window
               </span>
-
             </>
           ) : (
             <span>

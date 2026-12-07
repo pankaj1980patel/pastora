@@ -13,7 +13,14 @@ type Status = "saved" | "saving" | "error";
 
 const AUTOSAVE_MS = 700;
 
-const fromNote = (n: Note): NoteDraft => ({ name: n.name, title: n.title, savedTitle: n.title, body: n.body, modifiedAt: n.modifiedAt });
+const fromNote = (n: Note): NoteDraft => ({
+  name: n.name,
+  title: n.title,
+  savedTitle: n.title,
+  body: n.body,
+  modifiedAt: n.modifiedAt,
+  readOnly: n.readOnly,
+});
 
 /** What the popup's Notes tab passes in: its search box and its key routing. */
 export interface PopupHost {
@@ -98,7 +105,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
     window.clearTimeout(timer.current);
     chain.current = chain.current.then(async () => {
       const d = draftRef.current;
-      if (!d || !dirtyRef.current) return;
+      if (!d || !dirtyRef.current || d.readOnly) return;
       if (!d.name && !d.title.trim() && !d.body.trim()) return markDirty(false); // empty new note
       const v = version.current;
       const key = draftKey.current;
@@ -109,7 +116,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
           // Keep the file name and modified time for the next save, without losing anything typed meanwhile.
           const cur = draftRef.current;
           const title = r.title ?? (cur.title === d.title ? d.title : cur.title);
-          setDraft({ ...cur, name: r.name, modifiedAt: r.modifiedAt, savedTitle: r.title ?? d.title, title });
+          setDraft({ ...cur, name: r.name, modifiedAt: r.modifiedAt, savedTitle: r.savedTitle ?? r.title ?? d.title, title });
           if (v === version.current) markDirty(false);
         }
         if (r.notice) setNotice(r.notice);
@@ -199,9 +206,14 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
     return () => window.clearTimeout(timer.current);
   }, [draft, dirty]);
 
-  // Popup: save when leaving the Notes tab. Window: save before closing, re-read the folder on focus.
+  // Popup: save when leaving the Notes tab (once, on unmount: not on every search keystroke).
   useEffect(() => {
     if (inPopup) return () => void flush();
+  }, []);
+
+  // Window: save before closing, and re-read the folder when it comes back to the front.
+  useEffect(() => {
+    if (inPopup) return;
     const w = getCurrentWindow();
     const unClose = w.onCloseRequested(async () => {
       await flush();
@@ -215,7 +227,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   }, [load]);
 
   const edit = (patch: Partial<NoteDraft>) => {
-    if (!draftRef.current) return;
+    if (!draftRef.current || draftRef.current.readOnly) return;
     version.current++;
     setDraft({ ...draftRef.current, ...patch });
     markDirty(true);
@@ -537,6 +549,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
               <input
                 ref={titleInput}
                 value={draft.title}
+                readOnly={draft.readOnly}
                 onChange={(e) => edit({ title: e.target.value })}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
@@ -569,6 +582,12 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
                 <IconButton icon="x" title="Dismiss" onClick={() => setError("")} />
               </div>
             )}
+            {draft.readOnly && (
+              <div className="flex items-center gap-2 bg-amber-400/15 px-4 py-1.5 text-amber-800 dark:text-amber-300">
+                <Icon name="lock" size={13} />
+                <span className="min-w-0 flex-1">Read-only: this file isn't UTF-8 text, so saving it here would damage it. Open it in the app that made it.</span>
+              </div>
+            )}
             {notice && (
               <div className="flex items-center gap-2 bg-amber-400/15 px-4 py-1.5 text-amber-800 dark:text-amber-300">
                 <span className="min-w-0 flex-1">{notice}</span>
@@ -578,6 +597,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
             <textarea
               ref={bodyInput}
               value={draft.body}
+              readOnly={draft.readOnly}
               onChange={(e) => edit({ body: e.target.value })}
               onBlur={() => void flush()}
               placeholder="Start writing…"

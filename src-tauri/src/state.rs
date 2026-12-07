@@ -40,6 +40,8 @@ pub struct AppState {
     /// While true, the popup does not hide when it loses focus (e.g. Touch ID sheet).
     pub suppress_blur: AtomicBool,
     pub shortcut_map: Mutex<HashMap<u32, Action>>,
+    /// Shortcuts (as typed in Settings) that couldn't be registered: another app holds them.
+    pub shortcut_failed: Mutex<Vec<String>>,
     pub pending_sequence: Mutex<Option<PendingSequence>>,
     pub tray: Mutex<Option<crate::tray::TrayHandles>>,
     /// Newer release found by the update check.
@@ -60,6 +62,7 @@ impl AppState {
             secret_change: AtomicI64::new(-1),
             suppress_blur: AtomicBool::new(false),
             shortcut_map: Mutex::new(HashMap::new()),
+            shortcut_failed: Mutex::new(Vec::new()),
             pending_sequence: Mutex::new(None),
             tray: Mutex::new(None),
             update: Mutex::new(None),

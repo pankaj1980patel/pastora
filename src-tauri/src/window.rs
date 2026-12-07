@@ -91,7 +91,7 @@ pub fn hide_popup(app: &AppHandle) {
 
 pub fn toggle_popup(app: &AppHandle, tab: Option<&str>) {
     match popup(app) {
-        Some(w) if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) && tab.is_none() => {
+        Some(w) if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) => {
             hide_popup(app)
         }
         _ => show_popup(app, tab),

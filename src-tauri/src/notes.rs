@@ -4,9 +4,11 @@
 //! the body, and the file's modified time is "last edited". Pinned notes are listed, in order,
 //! in a hidden `.pastora.json` in the same folder.
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const EXT: &str = ".txt";
 const META: &str = ".pastora.json";
@@ -25,6 +27,9 @@ pub struct Note {
     pub body: String,
     pub modified_at: i64,
     pub pinned: bool,
+    /// The file isn't UTF-8 text (e.g. Latin-1 or UTF-16 from another editor). It is shown with
+    /// unreadable bytes replaced, and can't be saved, since that would damage it.
+    pub read_only: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -121,9 +126,12 @@ fn rename_no_clobber(dir: &Path, old_name: &str, stem: &str) -> Res<String> {
     let old = dir.join(old_name);
     for cand in candidates(stem) {
         let new = dir.join(&cand);
-        if cand.eq_ignore_ascii_case(old_name) {
-            // Same file (only the case differs, on a case-insensitive disk): a plain rename.
-            fs::rename(&old, &new).map_err(io)?;
+        if same_file(&old, &new) {
+            // The name already points at this very file: it is the old name, or differs from it
+            // only in case on a case-insensitive disk. A plain rename (or nothing) is safe.
+            if cand != old_name {
+                fs::rename(&old, &new).map_err(io)?;
+            }
             return Ok(cand);
         }
         // A hard link fails if the name is taken, so nothing is ever overwritten.
@@ -149,6 +157,24 @@ fn rename_no_clobber(dir: &Path, old_name: &str, stem: &str) -> Res<String> {
     Err("Too many notes with this title".into())
 }
 
+/// Whether both paths name the same file on disk (compared by identity, not by name, so a
+/// different file whose name differs only in case is never mistaken for this one).
+fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows disks are case-insensitive: two names that exist and match ignoring case are
+        // the same file.
+        let _ = (ma, mb);
+        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+}
+
 fn ensure_dir(dir: &Path) -> Res<()> {
     fs::create_dir_all(dir).map_err(|e| format!("Couldn't create the notes folder: {e}"))
 }
@@ -161,19 +187,52 @@ fn modified_ms(meta: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
+/// Text of files already read, keyed by path and checked against modified time and size, so
+/// listing (on every search keystroke, focus and popup show) only reads files that changed.
+struct Cached {
+    modified: Option<SystemTime>,
+    len: u64,
+    body: String,
+    read_only: bool,
+}
+
+fn cache() -> &'static Mutex<HashMap<PathBuf, Cached>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Decodes a note file. Not UTF-8: shown with replacement characters, and read-only.
+fn decode(bytes: Vec<u8>) -> (String, bool) {
+    match String::from_utf8(bytes) {
+        Ok(s) => (s, false),
+        Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+    }
+}
+
 fn read_note(dir: &Path, name: &str, pinned: bool) -> Option<Note> {
     let path = dir.join(name);
     let meta = fs::metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return None;
     }
-    let body = String::from_utf8_lossy(&fs::read(&path).ok()?).into_owned();
+    let modified = meta.modified().ok();
+    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let hit = c.get(&path).filter(|e| modified.is_some() && e.modified == modified && e.len == meta.len());
+    let (body, read_only) = match hit {
+        Some(e) => (e.body.clone(), e.read_only),
+        None => {
+            let (body, read_only) = decode(fs::read(&path).ok()?);
+            c.insert(path, Cached { modified, len: meta.len(), body: body.clone(), read_only });
+            (body, read_only)
+        }
+    };
     Some(Note {
         name: name.to_string(),
         title: name[..name.len() - EXT.len()].to_string(),
         body,
         modified_at: modified_ms(&meta),
         pinned,
+        read_only,
     })
 }
 
@@ -192,6 +251,8 @@ pub fn list(dir: &Path, query: &str) -> Res<Vec<Note>> {
         })
         .filter(|n| q.is_empty() || n.title.to_lowercase().contains(&q) || n.body.to_lowercase().contains(&q))
         .collect();
+    // Forget cached files of this folder that are gone.
+    cache().lock().unwrap_or_else(|e| e.into_inner()).retain(|p, _| p.parent() != Some(dir) || p.exists());
     let rank = |n: &Note| meta.pinned.iter().position(|p| p == &n.name).unwrap_or(usize::MAX);
     notes.sort_by(|a, b| rank(a).cmp(&rank(b)).then(b.modified_at.cmp(&a.modified_at)).then(a.name.cmp(&b.name)));
     Ok(notes)
@@ -213,6 +274,9 @@ pub fn read(dir: &Path, name: &str) -> Res<Note> {
 pub struct Saved {
     pub name: String,
     pub modified_at: i64,
+    /// The text was saved but the file couldn't be renamed to the new title. It keeps `name`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rename_error: Option<String>,
 }
 
 /// The note's file is gone (moved, renamed or deleted outside Pastora, or the folder changed).
@@ -222,7 +286,7 @@ pub const CONFLICT: &str = "NOTE_CONFLICT";
 
 fn saved(dir: &Path, name: String) -> Res<Saved> {
     let meta = fs::metadata(dir.join(&name)).map_err(io)?;
-    Ok(Saved { name, modified_at: modified_ms(&meta) })
+    Ok(Saved { name, modified_at: modified_ms(&meta), rename_error: None })
 }
 
 /// Removes `name` from the pins: a pin left over from a file deleted outside Pastora must not
@@ -264,8 +328,12 @@ pub fn create(dir: &Path, title: &str, body: &str) -> Res<Saved> {
 /// the modified time from when the note was loaded or last saved: if the file changed since,
 /// nothing is written and `CONFLICT` is returned.
 ///
-/// The text is written first and the rename comes last, so a failure never leaves the file
-/// under a name the caller doesn't know.
+/// The text is written first and the rename comes last. Once the text is written the save
+/// succeeds: a failed rename is reported in `rename_error` (with the new modified time, so the
+/// next save isn't mistaken for a conflict), and the file keeps the name the caller knows.
+///
+/// A file that isn't UTF-8 is refused (it would be damaged), and Windows line endings (CRLF)
+/// are kept: the editor works with `\n` only.
 pub fn update(dir: &Path, name: &str, title: Option<&str>, body: &str, expected_modified: Option<i64>) -> Res<Saved> {
     let path = path_of(dir, name)?;
     let meta = fs::metadata(&path).map_err(|_| GONE.to_string())?;
@@ -275,11 +343,23 @@ pub fn update(dir: &Path, name: &str, title: Option<&str>, body: &str, expected_
     if expected_modified.is_some_and(|t| t != modified_ms(&meta)) {
         return Err(CONFLICT.into());
     }
-    write_atomic(&path, body.as_bytes())?;
+    let old = fs::read(&path).map_err(io)?;
+    if std::str::from_utf8(&old).is_err() {
+        return Err(NOT_UTF8.into());
+    }
+    let text = if old.windows(2).any(|w| w == b"\r\n") && !body.contains('\r') {
+        body.replace('\n', "\r\n")
+    } else {
+        body.to_string()
+    };
+    write_atomic(&path, text.as_bytes())?;
 
     let stem = title.map(|t| clean_title(t, body));
     let Some(stem) = stem.filter(|s| s != title_of(name)) else { return saved(dir, name.to_string()) };
-    let new_name = rename_no_clobber(dir, name, &stem)?;
+    let new_name = match rename_no_clobber(dir, name, &stem) {
+        Ok(n) => n,
+        Err(e) => return renamed_failed(dir, name, format!("Saved, but the file couldn't be renamed: {e}")),
+    };
     if new_name != name {
         // Carry the pin over (and drop a stale pin for the new name). An unreadable pin list
         // is left alone: there is nothing safe to update.
@@ -292,15 +372,28 @@ pub fn update(dir: &Path, name: &str, title: Option<&str>, body: &str, expected_
                     *p = new_name.clone();
                 }
                 if let Err(e) = save_meta(dir, &m) {
-                    // Undo, so the note keeps the name the caller knows.
-                    let _ = fs::rename(dir.join(&new_name), &path);
-                    return Err(e);
+                    // Undo, so the note keeps its pin and the name the caller knows.
+                    let msg = format!("Saved, but the file couldn't be renamed (the pin list couldn't be updated: {e})");
+                    if fs::rename(dir.join(&new_name), &path).is_ok() {
+                        return renamed_failed(dir, name, msg);
+                    }
+                    return renamed_failed(dir, &new_name, msg);
                 }
             }
         }
     }
     saved(dir, new_name)
 }
+
+/// The text is saved under `name`, but the rename didn't happen.
+fn renamed_failed(dir: &Path, name: &str, msg: String) -> Res<Saved> {
+    let mut s = saved(dir, name.to_string())?;
+    s.rename_error = Some(msg);
+    Ok(s)
+}
+
+pub const NOT_UTF8: &str =
+    "This file isn't UTF-8 text (it was probably made in another editor), so Pastora opens it read-only to avoid damaging it.";
 
 /// Moves the note to the Trash (not a permanent delete: it is the user's file).
 pub fn delete(dir: &Path, name: &str) -> Res<()> {
@@ -449,6 +542,78 @@ mod tests {
         assert!(check_name("Wait... what.txt").is_ok());
         assert_eq!(clean_title("  ..hidden  ", ""), "hidden");
         assert_eq!(clean_title("", "\n\n"), "Untitled");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn non_utf8_files_are_read_only_and_never_written() {
+        let d = temp_dir();
+        let latin1 = b"caf\xe9 au lait".to_vec();
+        fs::write(d.join("Latin.txt"), &latin1).unwrap();
+        let n = read(&d, "Latin.txt").unwrap();
+        assert!(n.read_only);
+        assert!(n.body.contains('\u{FFFD}'));
+        assert_eq!(update(&d, "Latin.txt", None, &n.body, Some(n.modified_at)).unwrap_err(), NOT_UTF8);
+        assert_eq!(fs::read(d.join("Latin.txt")).unwrap(), latin1);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn crlf_line_endings_are_kept() {
+        let d = temp_dir();
+        fs::write(d.join("Win.txt"), b"one\r\ntwo\r\n").unwrap();
+        let n = read(&d, "Win.txt").unwrap();
+        update(&d, "Win.txt", None, "one\ntwo\nthree\n", Some(n.modified_at)).unwrap();
+        assert_eq!(fs::read(d.join("Win.txt")).unwrap(), b"one\r\ntwo\r\nthree\r\n");
+        // Files with plain \n stay that way.
+        let s = create(&d, "Unix", "a\nb").unwrap();
+        update(&d, &s.name, None, "a\nb\nc", Some(s.modified_at)).unwrap();
+        assert_eq!(fs::read(d.join(&s.name)).unwrap(), b"a\nb\nc");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn case_only_rename_never_replaces_another_file() {
+        let d = temp_dir();
+        fs::write(d.join("Todo.txt"), "mine").unwrap();
+        let other = fs::OpenOptions::new().write(true).create_new(true).open(d.join("todo.txt"));
+        let case_sensitive = other.is_ok();
+        if let Ok(mut f) = other {
+            use std::io::Write;
+            f.write_all(b"other").unwrap();
+        }
+        let name = update(&d, "Todo.txt", Some("todo"), "mine", None).unwrap().name;
+        if case_sensitive {
+            // "todo.txt" is a different note: keep it and pick a free name.
+            assert_eq!(name, "todo 2.txt");
+            assert_eq!(fs::read_to_string(d.join("todo.txt")).unwrap(), "other");
+        } else {
+            assert_eq!(name, "todo.txt");
+        }
+        assert_eq!(fs::read_to_string(d.join(&name)).unwrap(), "mine");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn retitling_to_a_taken_name_keeps_its_own_suffixed_name() {
+        let d = temp_dir();
+        create(&d, "X", "first").unwrap();
+        let second = create(&d, "X", "second").unwrap();
+        assert_eq!(second.name, "X 2.txt");
+        // Title "X" is taken by the other note: "X 2" is already the right name, not "X 3".
+        let r = update(&d, "X 2.txt", Some("X"), "second", None).unwrap();
+        assert_eq!(r.name, "X 2.txt");
+        assert!(r.rename_error.is_none());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn list_sees_changes_made_outside() {
+        let d = temp_dir();
+        create(&d, "A", "old").unwrap();
+        assert_eq!(list(&d, "").unwrap()[0].body, "old");
+        fs::write(d.join("A.txt"), "new and longer").unwrap();
+        assert_eq!(list(&d, "").unwrap()[0].body, "new and longer");
         fs::remove_dir_all(d).unwrap();
     }
 }

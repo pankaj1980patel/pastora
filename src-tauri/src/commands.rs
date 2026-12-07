@@ -592,6 +592,17 @@ pub fn vault_reset(app: AppHandle) -> Res<()> {
 
 // ---------------- Settings ----------------
 
+fn shortcut_values(s: &crate::settings::Shortcuts) -> Vec<String> {
+    let crate::settings::Shortcuts { open_popup, open_pins, open_secure, lock_vault, toggle_pause, open_notes, open_notes_window } = s.clone();
+    vec![open_popup, open_pins, open_secure, lock_vault, toggle_pause, open_notes, open_notes_window]
+}
+
+/// Shortcuts that couldn't be registered because another app holds them.
+#[tauri::command]
+pub fn failed_shortcuts(app: AppHandle) -> Vec<String> {
+    state(&app).shortcut_failed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 #[tauri::command]
 pub fn get_settings(app: AppHandle) -> Settings {
     state(&app).settings()
@@ -605,9 +616,13 @@ pub fn apply_settings(app: &AppHandle, mut new: Settings) -> Res<Settings> {
     new.touch_id_enabled = old.touch_id_enabled; // only changed through vault_set_biometric
 
     if new.shortcuts != old.shortcuts {
-        if let Err(e) = shortcuts::apply(app, &new.shortcuts) {
+        // A bad or duplicate shortcut changes nothing. A key another app holds is skipped, so the
+        // other shortcuts keep working; refuse only a newly typed one, so the user can pick another.
+        let failed = shortcuts::apply(app, &new.shortcuts)?;
+        let before = shortcut_values(&old.shortcuts);
+        if let Some(taken) = failed.iter().find(|f| !before.contains(f)) {
             let _ = shortcuts::apply(app, &old.shortcuts);
-            return Err(e);
+            return Err(format!("“{taken}” is already used by another app. Pick another shortcut."));
         }
     }
     if new.launch_at_login != old.launch_at_login {

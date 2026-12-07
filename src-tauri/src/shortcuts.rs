@@ -13,7 +13,7 @@ pub fn handle(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
     match action {
         Some(Action::OpenPopup) => {
             if !actions::continue_sequence(app) {
-                window::toggle_popup(app, None);
+                window::toggle_popup(app, Some("history"));
             }
         }
         Some(Action::OpenPins) => window::show_popup(app, Some("pins")),
@@ -26,18 +26,10 @@ pub fn handle(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
     }
 }
 
-/// Registers all global shortcuts. On error nothing is left half-registered.
-pub fn apply(app: &AppHandle, sc: &Shortcuts) -> Result<(), String> {
-    register(app, sc, true).map(|_| ())
-}
-
-/// At launch: registers every shortcut it can. One taken by another app (say a newly added
-/// default) must not take the others down with it. Returns the ones that failed.
-pub fn apply_at_launch(app: &AppHandle, sc: &Shortcuts) -> Result<Vec<String>, String> {
-    register(app, sc, false)
-}
-
-fn register(app: &AppHandle, sc: &Shortcuts, strict: bool) -> Result<Vec<String>, String> {
+/// Registers all global shortcuts. A bad or duplicate shortcut is an error and changes nothing.
+/// A shortcut another app already holds is skipped, so it can't take the others down with it
+/// (or leave none registered): it is returned, and remembered for Settings to show.
+pub fn apply(app: &AppHandle, sc: &Shortcuts) -> Result<Vec<String>, String> {
     let pairs = [
         (&sc.open_popup, Action::OpenPopup),
         (&sc.open_pins, Action::OpenPins),
@@ -53,28 +45,28 @@ fn register(app: &AppHandle, sc: &Shortcuts, strict: bool) -> Result<Vec<String>
             continue;
         }
         let s: Shortcut = accel.parse().map_err(|e| format!("“{accel}” is not a valid shortcut: {e}"))?;
-        if parsed.iter().any(|(p, _): &(Shortcut, Action)| p.id() == s.id()) {
+        if parsed.iter().any(|(p, _, _): &(Shortcut, Action, &String)| p.id() == s.id()) {
             return Err(format!("“{accel}” is used for two actions"));
         }
-        parsed.push((s, action));
+        parsed.push((s, action, accel));
     }
 
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let mut map = HashMap::new();
     let mut failed = vec![];
-    for (s, action) in &parsed {
-        if let Err(e) = gs.register(*s) {
-            let msg = format!("Could not register {}: {e}. Another app may already use it.", s.into_string());
-            if strict {
-                let _ = gs.unregister_all();
-                return Err(msg);
+    for (s, action, accel) in &parsed {
+        match gs.register(*s) {
+            Ok(()) => {
+                map.insert(s.id(), *action);
             }
-            failed.push(msg);
-            continue;
+            Err(e) => {
+                log::warn!("shortcuts: could not register {accel}: {e}");
+                failed.push(accel.to_string());
+            }
         }
-        map.insert(s.id(), *action);
     }
     *state(app).shortcut_map.lock().unwrap_or_else(|e| e.into_inner()) = map;
+    *state(app).shortcut_failed.lock().unwrap_or_else(|e| e.into_inner()) = failed.clone();
     Ok(failed)
 }

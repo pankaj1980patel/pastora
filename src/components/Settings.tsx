@@ -392,7 +392,7 @@ function ShortcutRecorder({ value, onChange }: { value: string; onChange: (v: st
 }
 
 const GLOBAL_SHORTCUTS: [keyof Shortcuts, string, string][] = [
-  ["openPopup", "Open clipboard", "Shows the popup on the tab you used last. Press again to paste the password after “username, then password”."],
+  ["openPopup", "Open clipboard", "Shows the popup on the History tab. Press again to paste the password after “username, then password”."],
   ["openPins", "Open Pins", "Shows the popup on the Pins tab."],
   ["openSecure", "Open Secure Clips", "Shows the popup on the Secure Clips tab."],
   ["openNotes", "Open Notes", "Shows the popup on the Notes tab."],
@@ -425,6 +425,11 @@ const POPUP_KEYS: [string, string][] = [
 
 function ShortcutsSection({ s, update }: { s: Settings; update: Update }) {
   const all = Object.values(s.shortcuts).filter(Boolean);
+  // Shortcuts another app holds: they were skipped, the others still work.
+  const [taken, setTaken] = useState<string[]>([]);
+  useEffect(() => {
+    api.failedShortcuts().then(setTaken).catch(() => setTaken([]));
+  }, [s.shortcuts]);
   return (
     <>
       <Group title="Global shortcuts (work in any app)">
@@ -432,6 +437,8 @@ function ShortcutsSection({ s, update }: { s: Settings; update: Update }) {
           <Row key={key} label={label} hint={hint || undefined}>
             {all.filter((v) => v === s.shortcuts[key]).length > 1 ? (
               <span className="text-[12px] text-red-500">Duplicate</span>
+            ) : s.shortcuts[key] && taken.includes(s.shortcuts[key]) ? (
+              <span className="max-w-[14rem] text-right text-[12px] leading-tight text-red-500">Another app uses this, so it doesn't work. Pick another.</span>
             ) : (
               shortcutConflict(s.shortcuts[key]) && (
                 <span className="max-w-[14rem] text-right text-[12px] leading-tight text-amber-600 dark:text-amber-400">
