@@ -45,8 +45,9 @@ pub fn run() {
 
             window::apply_window_settings(&handle);
             tray::create(&handle)?;
-            if let Err(e) = shortcuts::apply(&handle, &settings.shortcuts) {
-                log::warn!("shortcuts: {e}");
+            match shortcuts::apply_at_launch(&handle, &settings.shortcuts) {
+                Ok(failed) => failed.iter().for_each(|e| log::warn!("shortcuts: {e}")),
+                Err(e) => log::warn!("shortcuts: {e}"),
             }
             // Keep the login item in sync with the saved setting. Re-enabling on every launch
             // rewrites it with the current app path, so it keeps working if the app is moved.

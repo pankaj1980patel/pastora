@@ -13,6 +13,8 @@ pub enum Action {
     OpenPopup,
     OpenPins,
     OpenSecure,
+    OpenNotes,
+    OpenNotesWindow,
     LockVault,
     TogglePause,
 }

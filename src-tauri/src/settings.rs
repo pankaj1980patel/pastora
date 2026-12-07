@@ -9,6 +9,8 @@ pub struct Shortcuts {
     pub open_secure: String,
     pub lock_vault: String,
     pub toggle_pause: String,
+    pub open_notes: String,
+    pub open_notes_window: String,
 }
 
 impl Default for Shortcuts {
@@ -19,6 +21,10 @@ impl Default for Shortcuts {
             open_secure: "CommandOrControl+Shift+S".into(),
             lock_vault: "CommandOrControl+Shift+L".into(),
             toggle_pause: String::new(),
+            // Away from system and common app keys (⌘⇧N, ⌥⌘N, ⌥N…). Off on Windows/Linux, where
+            // Ctrl+Alt is AltGr on many layouts and types characters.
+            open_notes: if cfg!(target_os = "macos") { "Control+Alt+N".into() } else { String::new() },
+            open_notes_window: if cfg!(target_os = "macos") { "Control+Alt+Shift+N".into() } else { String::new() },
         }
     }
 }

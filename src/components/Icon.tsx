@@ -20,6 +20,7 @@ const PATHS: Record<string, string> = {
   star: "m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9Z",
   edit: "M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4",
   back: "M15 18l-6-6 6-6",
+  sidebar: "M3 4h18v16H3zM9 4v16",
   chevron: "M9 18l6-6-6-6",
   image: "M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 6M15.5 9.5h.01",
   file: "M6 2h9l5 5v15H6zM14 2v6h6",

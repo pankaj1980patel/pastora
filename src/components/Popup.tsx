@@ -5,7 +5,7 @@ import { isMac, isMod, keys as keyText } from "../lib/shortcut";
 import { Banners } from "./Banners";
 import { HistoryList } from "./HistoryList";
 import { Icon } from "./Icon";
-import { NoteList } from "./NoteList";
+import { NotesView } from "./NotesWindow";
 import { Onboarding } from "./Onboarding";
 import { PinList } from "./PinList";
 import { IconButton, Kbd, ToastMsg, Toasts } from "./ui";
@@ -78,8 +78,9 @@ export function Popup({ settings }: { settings: Settings }) {
       if (modal.current) return; // editors handle their own keys
       // Keys that confirm or navigate an IME composition (Chinese, Japanese, Korean…) belong to it.
       if (e.isComposing || e.keyCode === 229) return;
+      const inTextarea = document.activeElement?.tagName === "TEXTAREA"; // the Notes editor: Enter and Tab type there
       // Holding Enter / ⌘⌫ must not paste or delete over and over.
-      if (e.repeat && (e.key === "Enter" || (isMod(e) && (e.key === "Backspace" || e.key === "Delete")))) {
+      if (e.repeat && !inTextarea && (e.key === "Enter" || (isMod(e) && (e.key === "Backspace" || e.key === "Delete")))) {
         e.preventDefault();
         return;
       }
@@ -91,7 +92,7 @@ export function Popup({ settings }: { settings: Settings }) {
         else api.hidePopup();
         return;
       }
-      if (e.key === "Tab") {
+      if (e.key === "Tab" && !inTextarea) {
         e.preventDefault();
         const i = TABS.findIndex((t) => t.id === tab);
         switchTab(TABS[(i + (e.shiftKey ? TABS.length - 1 : 1)) % TABS.length].id);
@@ -194,7 +195,7 @@ export function Popup({ settings }: { settings: Settings }) {
           <PinList query={query} settings={settings} active onToast={toast} registerKeys={registerKeys} setModal={setModal} />
         )}
         {tab === "notes" && (
-          <NoteList query={query} settings={settings} active onToast={toast} registerKeys={registerKeys} setModal={setModal} />
+          <NotesView settings={settings} popup={{ query, onToast: toast, registerKeys }} />
         )}
         {tab === "secure" && visible && (
           <SecurePanel
@@ -232,6 +233,7 @@ export function Popup({ settings }: { settings: Settings }) {
               <span>
                 <Kbd>{keyText("⌘O")}</Kbd> window
               </span>
+
             </>
           ) : (
             <span>

@@ -3,7 +3,7 @@ import { ask, message, open, save } from "@tauri-apps/plugin-dialog";
 import { ReactNode, useEffect, useState } from "react";
 import { api, AppInfo, errorText, IgnoredApp, Settings, Shortcuts, VaultStatus } from "../lib/api";
 import { updateText, useEvent, useUpdateStatus } from "../lib/hooks";
-import { acceleratorFromEvent, displayAccelerator, isMac, keys } from "../lib/shortcut";
+import { acceleratorFromEvent, displayAccelerator, isMac, keys, shortcutConflict } from "../lib/shortcut";
 import { Icon } from "./Icon";
 import { Button, inputClass, Kbd, Toggle } from "./ui";
 
@@ -395,6 +395,8 @@ const GLOBAL_SHORTCUTS: [keyof Shortcuts, string, string][] = [
   ["openPopup", "Open clipboard", "Shows the popup on the tab you used last. Press again to paste the password after “username, then password”."],
   ["openPins", "Open Pins", "Shows the popup on the Pins tab."],
   ["openSecure", "Open Secure Clips", "Shows the popup on the Secure Clips tab."],
+  ["openNotes", "Open Notes", "Shows the popup on the Notes tab."],
+  ["openNotesWindow", "Open Notes window", "Opens the large, resizable Notes window."],
   ["lockVault", "Lock Secure Clips", "Locks immediately, from anywhere."],
   ["togglePause", "Pause / resume recording", ""],
 ];
@@ -415,6 +417,8 @@ const POPUP_KEYS: [string, string][] = [
   [keys("⌘L"), "Paste username, then password (Secure)"],
   ["→", "Open secure clip details"],
   [keys("⌘Y"), "View full item (History)"],
+  [keys("⌘O"), "Open note in Notes window (Notes)"],
+  [keys("⌘\\"), "Show / hide notes list (Notes)"],
   [keys("⌘,"), "Open Settings"],
   ["⎋", "Clear search, go back or close"],
 ];
@@ -426,7 +430,15 @@ function ShortcutsSection({ s, update }: { s: Settings; update: Update }) {
       <Group title="Global shortcuts (work in any app)">
         {GLOBAL_SHORTCUTS.map(([key, label, hint]) => (
           <Row key={key} label={label} hint={hint || undefined}>
-            {all.filter((v) => v === s.shortcuts[key]).length > 1 && <span className="text-[12px] text-red-500">Duplicate</span>}
+            {all.filter((v) => v === s.shortcuts[key]).length > 1 ? (
+              <span className="text-[12px] text-red-500">Duplicate</span>
+            ) : (
+              shortcutConflict(s.shortcuts[key]) && (
+                <span className="max-w-[14rem] text-right text-[12px] leading-tight text-amber-600 dark:text-amber-400">
+                  {shortcutConflict(s.shortcuts[key])}
+                </span>
+              )
+            )}
             <ShortcutRecorder value={s.shortcuts[key]} onChange={(v) => update({ shortcuts: { ...s.shortcuts, [key]: v } })} />
           </Row>
         ))}

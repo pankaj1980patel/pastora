@@ -15,15 +15,51 @@ const AUTOSAVE_MS = 700;
 
 const fromNote = (n: Note): NoteDraft => ({ name: n.name, title: n.title, savedTitle: n.title, body: n.body, modifiedAt: n.modifiedAt });
 
-/** The resizable Notes window: list on the left, an autosaving editor on the right. */
+/** What the popup's Notes tab passes in: its search box and its key routing. */
+export interface PopupHost {
+  query: string;
+  onToast: (m: string) => void;
+  registerKeys: (h: (e: KeyboardEvent) => boolean) => void;
+}
+
+/** The resizable Notes window. */
 export function NotesWindow({ settings }: { settings: Settings }) {
+  return <NotesView settings={settings} />;
+}
+
+/** A value kept in localStorage, per place (window or popup). */
+function useStored<T>(key: string, initial: T) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? initial : (JSON.parse(v) as T);
+    } catch {
+      return initial;
+    }
+  });
+  useEffect(() => localStorage.setItem(key, JSON.stringify(value)), [key, value]);
+  return [value, setValue] as const;
+}
+
+/**
+ * Notes: the list on the left and an autosaving editor on the right, split by a draggable divider.
+ * The list can be collapsed. Used by the Notes window and (with `popup`) by the popup's Notes tab.
+ */
+export function NotesView({ settings, popup }: { settings: Settings; popup?: PopupHost }) {
+  const inPopup = !!popup;
   const [notes, setNotes] = useState<Note[]>([]);
-  const [query, setQuery] = useState("");
+  const [ownQuery, setOwnQuery] = useState("");
+  const query = popup ? popup.query : ownQuery;
   const [draft, setDraftState] = useState<NoteDraft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [status, setStatus] = useState<Status>("saved");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  const place = inPopup ? "popup" : "window";
+  const defaultWidth = inPopup ? 170 : 256;
+  const [sidebar, setSidebar] = useStored(`notes.sidebar.${place}`, defaultWidth);
+  const [collapsed, setCollapsed] = useStored(`notes.collapsed.${place}`, false);
 
   const draftRef = useRef<NoteDraft | null>(null);
   const draftKey = useRef(0); // bumped when another note is opened, so a late save result is ignored
@@ -34,7 +70,9 @@ export function NotesWindow({ settings }: { settings: Settings }) {
   const search = useRef<HTMLInputElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
   const bodyInput = useRef<HTMLTextAreaElement>(null);
-  const wanted = useRef<string | null>(new URLSearchParams(location.search).get("note"));
+  const listRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const wanted = useRef<string | null>(inPopup ? null : new URLSearchParams(location.search).get("note"));
 
   const setDraft = (d: NoteDraft | null) => {
     draftRef.current = d;
@@ -52,57 +90,6 @@ export function NotesWindow({ settings }: { settings: Settings }) {
     setNotice("");
     setError("");
   };
-
-  // ---------- loading ----------
-
-  const req = useRef(0);
-  const load = useCallback(async () => {
-    const id = ++req.current;
-    try {
-      const rows = await api.listNotes(query);
-      if (id !== req.current) return;
-      setNotes(rows);
-      if (wanted.current) {
-        const n = rows.find((r) => r.name === wanted.current);
-        wanted.current = null;
-        if (n) return openNote(n);
-      }
-      const d = draftRef.current;
-      if (d?.name && !dirtyRef.current) {
-        const n = rows.find((r) => r.name === d.name);
-        if (n) {
-          // Changed in another app or by sync: show the new text (only while nothing is unsaved).
-          if (n.modifiedAt !== d.modifiedAt) show(fromNote(n));
-        } else if (!query) {
-          // Its file is gone (deleted or moved outside Pastora, or the notes folder changed).
-          show(rows[0] ? fromNote(rows[0]) : null);
-        }
-        // Unsaved edits are kept: the save puts them in a new file (see saveNote).
-      }
-      if (!draftRef.current && rows.length > 0 && !query) show(fromNote(rows[0]));
-    } catch (e) {
-      if (id === req.current) setError(errorText(e));
-    }
-  }, [query]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-  useEvent("notes-changed", load);
-  useEvent<string>("notes-select", (name) => {
-    wanted.current = name;
-    load();
-  });
-
-  // Another notes folder: start from its list (unsaved edits are still saved, as a new note there).
-  const folder = useRef(settings.notesDir);
-  useEffect(() => {
-    if (folder.current === settings.notesDir) return;
-    folder.current = settings.notesDir;
-    if (!dirtyRef.current) show(null);
-    setQuery("");
-    load();
-  }, [settings.notesDir]);
 
   // ---------- saving ----------
 
@@ -136,6 +123,75 @@ export function NotesWindow({ settings }: { settings: Settings }) {
     return chain.current;
   }, []);
 
+  const openNote = async (n: Note) => {
+    await flush();
+    if (draftRef.current?.name === n.name && dirtyRef.current) return; // still typing in it
+    show(fromNote(n));
+  };
+
+  // ---------- loading ----------
+
+  const req = useRef(0);
+  const load = useCallback(async () => {
+    const id = ++req.current;
+    try {
+      const rows = await api.listNotes(query);
+      if (id !== req.current) return;
+      setNotes(rows);
+      if (wanted.current) {
+        const n = rows.find((r) => r.name === wanted.current);
+        wanted.current = null;
+        if (n) return openNote(n);
+      }
+      const d = draftRef.current;
+      if (d?.name && !dirtyRef.current) {
+        const n = rows.find((r) => r.name === d.name);
+        if (n) {
+          // Changed in another app or by sync: show the new text (only while nothing is unsaved).
+          if (n.modifiedAt !== d.modifiedAt) show(fromNote(n));
+        } else if (query) {
+          // Filtered out by the search: open the best match instead.
+          if (rows[0]) show(fromNote(rows[0]));
+        } else {
+          // Its file is gone (deleted or moved outside Pastora, or the notes folder changed).
+          show(rows[0] ? fromNote(rows[0]) : null);
+        }
+        // Unsaved edits are kept: the save puts them in a new file (see saveNote).
+      }
+      if (!draftRef.current && rows.length > 0) show(fromNote(rows[0]));
+    } catch (e) {
+      if (id === req.current) setError(errorText(e));
+    }
+  }, [query]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+  useEvent("notes-changed", load);
+  useEvent<string>("notes-select", (name) => {
+    if (inPopup) return;
+    wanted.current = name;
+    load();
+  });
+  // Popup: save when it hides, re-read the folder when it shows (files may have changed elsewhere).
+  useEvent("popup-hidden", () => {
+    if (inPopup) void flush();
+  });
+  useEvent("popup-shown", () => {
+    if (inPopup && !query) load();
+  });
+
+  // Another notes folder: start from its list (unsaved edits are still saved, as a new note there).
+  const folder = useRef(settings.notesDir);
+  useEffect(() => {
+    if (folder.current === settings.notesDir) return;
+    folder.current = settings.notesDir;
+    if (!dirtyRef.current) show(null);
+    setOwnQuery("");
+    load();
+  }, [settings.notesDir]);
+
+  // Autosave shortly after typing stops.
   useEffect(() => {
     if (!dirty) return;
     window.clearTimeout(timer.current);
@@ -143,8 +199,9 @@ export function NotesWindow({ settings }: { settings: Settings }) {
     return () => window.clearTimeout(timer.current);
   }, [draft, dirty]);
 
-  // Save before the window closes, and re-read the folder when it comes back to the front.
+  // Popup: save when leaving the Notes tab. Window: save before closing, re-read the folder on focus.
   useEffect(() => {
+    if (inPopup) return () => void flush();
     const w = getCurrentWindow();
     const unClose = w.onCloseRequested(async () => {
       await flush();
@@ -166,15 +223,9 @@ export function NotesWindow({ settings }: { settings: Settings }) {
 
   // ---------- actions ----------
 
-  const openNote = async (n: Note) => {
-    await flush();
-    if (draftRef.current?.name === n.name && dirtyRef.current) return; // still typing in it
-    show(fromNote(n));
-  };
-
   const newNote = async () => {
     await flush();
-    setQuery("");
+    setOwnQuery("");
     show({ name: null, title: "", savedTitle: "", body: "", modifiedAt: null });
     requestAnimationFrame(() => titleInput.current?.focus());
   };
@@ -185,12 +236,15 @@ export function NotesWindow({ settings }: { settings: Settings }) {
   const currentName = (name: string | null) => (name !== null && name === draft?.name ? draftRef.current?.name ?? name : name);
 
   const togglePin = async (n: { name: string | null }) => {
-    const wasOpen = n.name === draft?.name;
+    const wasOpen = n.name === draftRef.current?.name;
     await flush();
     const name = wasOpen ? draftRef.current?.name : n.name;
     if (!name) return;
     const pinned = notes.find((x) => x.name === name)?.pinned ?? false;
-    api.setNotePinned(name, !pinned).catch(fail);
+    api
+      .setNotePinned(name, !pinned)
+      .then(() => popup?.onToast(pinned ? "Unpinned" : "Pinned"))
+      .catch(fail);
   };
 
   const remove = async (name: string | null) => {
@@ -200,6 +254,7 @@ export function NotesWindow({ settings }: { settings: Settings }) {
     const i = notes.findIndex((x) => x.name === target);
     try {
       await api.deleteNote(target);
+      popup?.onToast("Moved to Trash");
       if (draftRef.current?.name === target) {
         const next = notes[i + 1] ?? notes[i - 1];
         show(next ? fromNote(next) : null);
@@ -209,44 +264,127 @@ export function NotesWindow({ settings }: { settings: Settings }) {
     }
   };
 
-  const copy = async () => {
+  /** Copies (or, in the popup, pastes into the previous app) the open note, after saving it. */
+  const use = async (paste: boolean) => {
     await flush();
     const name = draftRef.current?.name;
     if (!name) return;
     api
-      .useNote(name, false)
-      .then(() => setError(""))
+      .useNote(name, paste)
+      .then(() => {
+        setError("");
+        if (!paste) popup?.onToast("Copied");
+      })
       .catch(fail);
   };
+  const copy = () => use(false);
+
+  const pasteNote = async (n: Note) => {
+    await openNote(n);
+    await use(true);
+  };
+
+  const openInWindow = () => void flush().then(() => api.openNotesWindow(draftRef.current?.name ?? undefined).catch(fail));
+
+  const step = (delta: number) => {
+    if (!notes.length) return;
+    const i = notes.findIndex((n) => n.name === draftRef.current?.name);
+    const next = notes[Math.max(0, Math.min(notes.length - 1, i + delta))];
+    if (next) void openNote(next);
+  };
+
+  // Keep the open note's row in view while stepping through the list.
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(`[data-active="true"]`)?.scrollIntoView({ block: "nearest" });
+  }, [draft?.name, collapsed]);
 
   // ---------- keys ----------
 
+  /** Keys shared by both places. Returns true when handled. */
+  const commonKey = (e: KeyboardEvent, typing: boolean): boolean => {
+    const k = e.key.toLowerCase();
+    if (isMod(e) && k === "n") return void newNote(), true;
+    if (isMod(e) && k === "s") return void flush(), true;
+    if (isMod(e) && e.key === "\\") return setCollapsed((c) => !c), true;
+    if (isMod(e) && e.shiftKey && k === "c") return void copy(), true;
+    if (isMod(e) && k === "p" && draftRef.current) return void togglePin(draftRef.current), true;
+    if (!typing && isMod(e) && (e.key === "Backspace" || e.key === "Delete") && draftRef.current) {
+      return void remove(draftRef.current.name), true;
+    }
+    if (!typing && (e.key === "ArrowDown" || e.key === "ArrowUp")) return step(e.key === "ArrowDown" ? 1 : -1), true;
+    return false;
+  };
+
+  // Notes window: its own keys.
   useEffect(() => {
+    if (inPopup) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       const typing = ["INPUT", "TEXTAREA"].includes((document.activeElement as HTMLElement | null)?.tagName ?? "");
       const k = e.key.toLowerCase();
-      if (isMod(e) && k === "n") return e.preventDefault(), void newNote();
-      if (isMod(e) && k === "f") return e.preventDefault(), search.current?.focus();
-      if (isMod(e) && k === "s") return e.preventDefault(), void flush();
-      if (isMod(e) && e.shiftKey && k === "c") return e.preventDefault(), void copy();
-      if (isMod(e) && k === "p" && draftRef.current) return e.preventDefault(), void togglePin(draftRef.current);
-      if (isMod(e) && k === "w") return e.preventDefault(), void flush().then(() => getCurrentWindow().close());
-      if (!typing && isMod(e) && (e.key === "Backspace" || e.key === "Delete") && draftRef.current) {
+      if (isMod(e) && k === "f") {
         e.preventDefault();
-        void remove(draftRef.current.name);
+        setCollapsed(false);
+        requestAnimationFrame(() => search.current?.focus());
         return;
       }
-      if (!typing && (e.key === "ArrowDown" || e.key === "ArrowUp") && notes.length) {
-        e.preventDefault();
-        const i = notes.findIndex((n) => n.name === draftRef.current?.name);
-        const next = notes[Math.max(0, Math.min(notes.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
-        if (next) void openNote(next);
-      }
+      if (isMod(e) && k === "w") return e.preventDefault(), void flush().then(() => getCurrentWindow().close());
+      if (commonKey(e, typing)) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  // Popup: keys go through the popup (its search box keeps focus while browsing the list).
+  useEffect(() => {
+    if (!popup) return;
+    popup.registerKeys((e) => {
+      const el = document.activeElement;
+      const editing = el === titleInput.current || el === bodyInput.current;
+      const k = e.key.toLowerCase();
+      if (e.key === "Escape") {
+        if (!editing) return false; // the popup clears its search or hides
+        (el as HTMLElement).blur();
+        void flush();
+        return true;
+      }
+      if (isMod(e) && e.key === "Enter") return void use(false), true;
+      if (isMod(e) && k === "o") return openInWindow(), true;
+      if (commonKey(e, editing)) return true;
+      if (editing) return false;
+      if (e.key === "Enter") return void use(true), true;
+      if (isMod(e) && k === "e") return bodyInput.current?.focus(), true;
+      if (isMod(e) && /^[1-9]$/.test(e.key)) {
+        const n = notes[Number(e.key) - 1];
+        if (n) void pasteNote(n);
+        return true;
+      }
+      return false;
+    });
+  });
+
+  // ---------- divider ----------
+
+  const minList = inPopup ? 110 : 160;
+  const minEditor = inPopup ? 160 : 280;
+
+  const startDrag = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const root = rootRef.current;
+    if (!root) return;
+    const box = root.getBoundingClientRect();
+    const onMove = (ev: PointerEvent) => setSidebar(Math.round(Math.max(minList, Math.min(box.width - minEditor, ev.clientX - box.left))));
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
 
   // ---------- view ----------
 
@@ -254,20 +392,32 @@ export function NotesWindow({ settings }: { settings: Settings }) {
   const rest = notes.filter((n) => !n.pinned);
   const current = notes.find((n) => n.name === draft?.name);
   const when = (ms: number) => (settings.relativeTime ? relativeTime(ms) : absoluteTime(ms));
+  const listToggle = (
+    <IconButton
+      icon="sidebar"
+      active={!collapsed}
+      title={keys(collapsed ? "Show list (⌘\\)" : "Hide list (⌘\\)")}
+      onClick={() => setCollapsed((c) => !c)}
+    />
+  );
 
   const row = (n: Note) => {
     const active = n.name === draft?.name;
     return (
       <div
         key={n.name}
+        data-active={active}
         onClick={() => openNote(n)}
+        onDoubleClick={() => inPopup && void pasteNote(n)}
         onContextMenu={(e) => {
           e.preventDefault();
           showContextMenu([
-            { text: n.pinned ? "Unpin" : "Pin to Top", action: () => togglePin(n) },
+            ...(inPopup ? [{ text: "Paste", action: () => pasteNote(n) }] : []),
             { text: "Copy Text", action: () => openNote(n).then(copy) },
+            { text: n.pinned ? "Unpin" : "Pin to Top", action: () => togglePin(n) },
+            ...(inPopup ? [{ text: "Open in Notes Window", action: () => api.openNotesWindow(n.name).catch(fail) }] : []),
             { text: "Show Notes Folder", action: () => api.openNotesFolder().catch(fail) },
-            "-",
+            "-" as const,
             { text: "Move to Trash", action: () => remove(n.name) },
           ]);
         }}
@@ -308,51 +458,82 @@ export function NotesWindow({ settings }: { settings: Settings }) {
     );
 
   return (
-    <div className="flex h-screen text-[13px] text-neutral-900 dark:text-neutral-100">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-black/5 bg-black/[0.02] dark:border-white/10 dark:bg-white/[0.03]">
-        <div className="flex items-center gap-1.5 p-2.5">
-          <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md bg-black/5 px-2 py-1 dark:bg-white/10">
-            <Icon name="search" size={13} className="text-neutral-400" />
-            <input
-              ref={search}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setQuery("");
-                if (e.key === "Enter" && notes[0]) {
-                  openNote(notes[0]);
-                  bodyInput.current?.focus();
-                }
-              }}
-              placeholder="Search notes"
-              spellCheck={false}
-              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-neutral-400"
-            />
+    <div ref={rootRef} className={`flex text-[13px] text-neutral-900 dark:text-neutral-100 ${inPopup ? "min-h-0 flex-1" : "h-screen"}`}>
+      {!collapsed && (
+        <>
+          <aside style={{ width: sidebar }} className="flex min-w-0 shrink-0 flex-col bg-black/[0.02] dark:bg-white/[0.03]">
+            <div className={`flex items-center gap-1 ${inPopup ? "px-1.5 pb-1 pt-1.5" : "p-2.5"}`}>
+              {inPopup ? (
+                <div className="min-w-0 flex-1 truncate px-1 text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                  {notes.length} {notes.length === 1 ? "note" : "notes"}
+                </div>
+              ) : (
+                <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md bg-black/5 px-2 py-1 dark:bg-white/10">
+                  <Icon name="search" size={13} className="text-neutral-400" />
+                  <input
+                    ref={search}
+                    value={ownQuery}
+                    onChange={(e) => setOwnQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setOwnQuery("");
+                      if (e.key === "Enter" && notes[0]) {
+                        openNote(notes[0]);
+                        bodyInput.current?.focus();
+                      }
+                    }}
+                    placeholder="Search notes"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-neutral-400"
+                  />
+                </div>
+              )}
+              <IconButton icon="plus" title={keys("New note (⌘N)")} onClick={newNote} />
+              {listToggle}
+            </div>
+            <div ref={listRef} className="flex-1 overflow-y-auto overflow-x-hidden px-1.5 pb-2">
+              {notes.length === 0 ? (
+                <div className="px-3 py-6 text-center text-neutral-500">{query ? "No matching notes" : "No notes yet"}</div>
+              ) : (
+                <>
+                  {group("Pinned", pinned)}
+                  {group(pinned.length ? "Notes" : "All notes", rest)}
+                </>
+              )}
+            </div>
+            <button
+              onClick={() => (inPopup ? openInWindow() : api.openNotesFolder().catch(fail))}
+              className="flex items-center gap-2 border-t border-black/5 px-3 py-2 text-left text-[12px] text-neutral-500 hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5"
+            >
+              {inPopup ? (
+                <>
+                  <Icon name="note" size={13} /> <span className="truncate">Open window</span>
+                  <span className="ml-auto shrink-0 text-[11px]">{keys("⌘O")}</span>
+                </>
+              ) : (
+                <>
+                  <Icon name="file" size={13} /> Show notes folder
+                </>
+              )}
+            </button>
+          </aside>
+
+          {/* Drag to resize the list; double-click for the default width. */}
+          <div
+            onPointerDown={startDrag}
+            onDoubleClick={() => setSidebar(defaultWidth)}
+            title="Drag to resize · double-click to reset"
+            className="group relative w-px shrink-0 cursor-col-resize bg-black/10 dark:bg-white/10"
+          >
+            <div className="absolute inset-y-0 -left-1.5 -right-1.5 z-10 group-hover:bg-indigo-500/25 group-active:bg-indigo-500/40" />
           </div>
-          <IconButton icon="plus" title={keys("New note (⌘N)")} onClick={newNote} />
-        </div>
-        <div className="flex-1 overflow-y-auto px-1.5 pb-2">
-          {notes.length === 0 ? (
-            <div className="px-3 py-6 text-center text-neutral-500">{query ? "No matching notes" : "No notes yet"}</div>
-          ) : (
-            <>
-              {group("Pinned", pinned)}
-              {group(pinned.length ? "Notes" : "All notes", rest)}
-            </>
-          )}
-        </div>
-        <button
-          onClick={() => api.openNotesFolder().catch(fail)}
-          className="flex items-center gap-2 border-t border-black/5 px-3 py-2 text-left text-[12px] text-neutral-500 hover:bg-black/5 dark:border-white/10 dark:hover:bg-white/5"
-        >
-          <Icon name="file" size={13} /> Show notes folder
-        </button>
-      </aside>
+        </>
+      )}
 
       <main className="flex min-w-0 flex-1 flex-col">
         {draft ? (
           <>
-            <div className="flex items-center gap-2 border-b border-black/5 px-4 py-2 dark:border-white/10">
+            <div className={`flex items-center gap-1.5 border-b border-black/5 dark:border-white/10 ${inPopup ? "px-2.5 py-1.5" : "px-4 py-2"}`}>
+              {collapsed && listToggle}
               <input
                 ref={titleInput}
                 value={draft.title}
@@ -363,9 +544,11 @@ export function NotesWindow({ settings }: { settings: Settings }) {
                     bodyInput.current?.focus();
                   }
                 }}
-                placeholder="Title (defaults to the first line)"
+                placeholder={inPopup ? "Title" : "Title (defaults to the first line)"}
                 spellCheck={false}
-                className="min-w-0 flex-1 bg-transparent text-[17px] font-semibold outline-none placeholder:font-normal placeholder:text-neutral-400"
+                className={`min-w-0 flex-1 bg-transparent font-semibold outline-none placeholder:font-normal placeholder:text-neutral-400 ${
+                  inPopup ? "text-[15px]" : "text-[17px]"
+                }`}
               />
               <span className={`shrink-0 text-[11px] ${status === "error" ? "text-red-500" : "text-neutral-400"}`}>
                 {status === "saving" ? "Saving…" : status === "error" ? "Not saved" : dirty ? "Edited" : draft.name ? "Saved" : ""}
@@ -376,12 +559,14 @@ export function NotesWindow({ settings }: { settings: Settings }) {
                 title={keys(current?.pinned ? "Unpin (⌘P)" : "Pin to top (⌘P)")}
                 onClick={() => togglePin(draft)}
               />
-              <IconButton icon="copy" title={keys("Copy text (⌘⇧C)")} onClick={copy} />
-              <IconButton icon="trash" title="Move to Trash" onClick={() => remove(draft.name)} />
+              <IconButton icon="copy" title={keys(inPopup ? "Copy text (⌘↩)" : "Copy text (⌘⇧C)")} onClick={copy} />
+              {inPopup && collapsed && <IconButton icon="plus" title={keys("New note (⌘N)")} onClick={newNote} />}
+              <IconButton icon="trash" title={keys("Move to Trash (⌘⌫)")} onClick={() => remove(draft.name)} />
             </div>
             {error && (
               <div className="flex items-center gap-2 bg-red-500/10 px-4 py-1.5 text-red-600 dark:text-red-400">
-                <Icon name="x" size={13} /> {error}
+                <Icon name="x" size={13} /> <span className="min-w-0 flex-1">{error}</span>
+                <IconButton icon="x" title="Dismiss" onClick={() => setError("")} />
               </div>
             )}
             {notice && (
@@ -396,18 +581,24 @@ export function NotesWindow({ settings }: { settings: Settings }) {
               onChange={(e) => edit({ body: e.target.value })}
               onBlur={() => void flush()}
               placeholder="Start writing…"
-              className="min-h-0 flex-1 resize-none bg-transparent px-4 py-3 font-mono text-[13.5px] leading-relaxed outline-none placeholder:text-neutral-400"
+              spellCheck={false}
+              className={`min-h-0 flex-1 resize-none bg-transparent font-mono leading-relaxed outline-none placeholder:text-neutral-400 ${
+                inPopup ? "px-3 py-2 text-[12.5px]" : "px-4 py-3 text-[13.5px]"
+              }`}
             />
-            <div className="flex items-center gap-3 border-t border-black/5 px-4 py-1 text-[11px] text-neutral-500 dark:border-white/10">
-              <span className="min-w-0 truncate">{draft.name ?? "Not saved yet"}</span>
-              <span className="ml-auto shrink-0">
-                {draft.body.length} characters · {draft.body.trim() ? draft.body.trim().split(/\s+/).length : 0} words
-              </span>
-            </div>
+            {!inPopup && (
+              <div className="flex items-center gap-3 border-t border-black/5 px-4 py-1 text-[11px] text-neutral-500 dark:border-white/10">
+                <span className="min-w-0 truncate">{draft.name ?? "Not saved yet"}</span>
+                <span className="ml-auto shrink-0">
+                  {draft.body.length} characters · {draft.body.trim() ? draft.body.trim().split(/\s+/).length : 0} words
+                </span>
+              </div>
+            )}
           </>
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 text-neutral-500">
-            <Icon name="note" size={32} />
+          <div className="relative flex flex-1 flex-col items-center justify-center gap-3 p-3 text-center text-neutral-500">
+            {collapsed && <div className="absolute left-2 top-2">{listToggle}</div>}
+            <Icon name="note" size={inPopup ? 24 : 32} />
             <div>Plain-text notes, saved as files you own.</div>
             <Button variant="primary" onClick={newNote}>
               <Icon name="plus" size={14} /> New note <span className="opacity-70">{keys("⌘N")}</span>

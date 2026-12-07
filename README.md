@@ -55,7 +55,8 @@ Pastora runs in your Mac's menu bar and remembers everything you copy. Press **�
 - Plain-text notes in their own popup tab: search them, then `↩` to paste or `⌘↩` to copy.
 - Each note is a `.txt` file in `~/Documents/Pastora Notes` (you can change the folder in Settings), so you can open, edit or sync your notes with any app.
 - **Pin** a note with `⌘P` to keep it at the top.
-- `⌘O` opens the resizable **Notes window**, where changes save as you type.
+- The tab and the resizable **Notes window** (`⌘O`) share one layout: the list beside an editor that saves as you type. Drag the divider to resize the list, or hide it with `⌘\`.
+- Global shortcuts: `⌃⌥N` opens the popup on the Notes tab, `⌃⌥⇧N` opens the Notes window (macOS; change them in Settings → Shortcuts, which warns about keys macOS or common apps already use).
 - Deleted notes go to the Trash.
 
 ### 🔐 Secure Clips: an encrypted vault for credentials

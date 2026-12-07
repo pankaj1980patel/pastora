@@ -90,3 +90,79 @@ export function acceleratorFromEvent(e: KeyboardEvent): string | null {
 export function isMod(e: KeyboardEvent | React.KeyboardEvent) {
   return e.metaKey || e.ctrlKey;
 }
+
+// Keys macOS, Windows or common apps already use. A global shortcut takes the keys from every
+// app, so these would stop working elsewhere (or Pastora's shortcut would never fire).
+const MAC_TAKEN: Record<string, string> = {
+  "cmd+Space": "Spotlight",
+  "ctrl+Space": "switching input source",
+  "cmd+alt+Space": "Finder search",
+  "ctrl+cmd+Space": "the emoji picker",
+  "cmd+Tab": "the app switcher",
+  "cmd+`": "switching windows",
+  "cmd+shift+3": "screenshots",
+  "cmd+shift+4": "screenshots",
+  "cmd+shift+5": "screenshots",
+  "cmd+shift+6": "screenshots",
+  "ctrl+cmd+Q": "Lock Screen",
+  "cmd+shift+Q": "Log Out",
+  "cmd+alt+⎋": "Force Quit",
+  "ctrl+cmd+F": "full screen",
+  "cmd+shift+N": "New Folder in Finder and private windows in browsers",
+  "cmd+shift+T": "reopening closed tabs",
+  "cmd+shift+Z": "Redo",
+  "cmd+shift+S": "Save As / Duplicate",
+  "cmd+shift+P": "the command palette in code editors and private windows",
+  "cmd+shift+F": "find in files",
+  "cmd+shift+G": "Go to Folder",
+  "cmd+shift+D": "Finder's Desktop folder",
+  "cmd+shift+H": "Finder's Home folder",
+  "cmd+shift+A": "Finder's Applications folder",
+  "cmd+shift+O": "Finder's Documents folder",
+  "cmd+shift+/": "the Help menu",
+  "cmd+alt+I": "browser developer tools",
+  "cmd+alt+J": "browser console",
+  "cmd+alt+N": "New Smart Folder in Finder",
+  "cmd+alt+D": "showing or hiding the Dock",
+};
+const OTHER_TAKEN: Record<string, string> = {
+  "ctrl+shift+⎋": "Task Manager",
+  "ctrl+alt+⌦": "the security screen",
+  "ctrl+shift+N": "new folders and private windows",
+  "ctrl+shift+T": "reopening closed tabs",
+  "ctrl+shift+Z": "Redo",
+  "ctrl+shift+S": "Save As",
+  "ctrl+shift+P": "the command palette in code editors and private windows",
+  "ctrl+shift+F": "find in files",
+  "ctrl+shift+I": "browser developer tools",
+  "ctrl+shift+J": "browser console",
+  "alt+Tab": "the window switcher",
+  "alt+F4": "closing windows",
+};
+
+/** Why `accel` may clash with keys macOS, Windows or common apps use, or null if it looks free. */
+export function shortcutConflict(accel: string): string | null {
+  if (!accel) return null;
+  const parts = accel.split("+");
+  const code = parts.pop()!;
+  const has = new Set<string>();
+  for (const p of parts) {
+    if (["CommandOrControl", "CmdOrCtrl"].includes(p)) has.add(isMac ? "cmd" : "ctrl");
+    else if (["Command", "Cmd", "Super", "Meta"].includes(p)) has.add(isMac ? "cmd" : "win");
+    else if (["Control", "Ctrl"].includes(p)) has.add("ctrl");
+    else if (["Alt", "Option"].includes(p)) has.add("alt");
+    else if (p === "Shift") has.add("shift");
+  }
+  const key = keyLabel(code.length === 1 ? code.toUpperCase() : code);
+  const id = ["ctrl", "cmd", "alt", "shift", "win"].filter((m) => has.has(m)).concat(key).join("+");
+  const named = (isMac ? MAC_TAKEN : OTHER_TAKEN)[id];
+  if (named) return `Already used for ${named}.`;
+  const mods = [...has].filter((m) => m !== "shift");
+  const isFn = /^F\d{1,2}$/.test(key);
+  if (isMac && mods.length === 1 && mods[0] === "alt" && !isFn) return "⌥ with a key types a special character.";
+  if (mods.length === 1 && mods[0] === (isMac ? "cmd" : "ctrl") && !has.has("shift") && !isFn) {
+    return `Apps use ${isMac ? "⌘" : "Ctrl"} with a single key for their own commands.`;
+  }
+  if (!isMac && has.has("ctrl") && has.has("alt") && !has.has("win")) return "Ctrl+Alt is AltGr on many keyboards and types characters.";
+  return null;
+}

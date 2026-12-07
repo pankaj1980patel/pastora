@@ -97,6 +97,8 @@ export interface Shortcuts {
   openSecure: string;
   lockVault: string;
   togglePause: string;
+  openNotes: string;
+  openNotesWindow: string;
 }
 
 export interface IgnoredApp {
