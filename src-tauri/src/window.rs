@@ -89,12 +89,14 @@ pub fn hide_popup(app: &AppHandle) {
     hide();
 }
 
-pub fn toggle_popup(app: &AppHandle, tab: Option<&str>) {
+/// The open-clipboard shortcut: shows the popup on History. If it is already open and in front,
+/// the popup decides: on History it hides, on another tab it switches to History.
+pub fn toggle_history(app: &AppHandle) {
     match popup(app) {
         Some(w) if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) => {
-            hide_popup(app)
+            let _ = app.emit_to(POPUP, "popup-history-shortcut", ());
         }
-        _ => show_popup(app, tab),
+        _ => show_popup(app, Some("history")),
     }
 }
 

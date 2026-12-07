@@ -62,6 +62,11 @@ export function Popup({ settings }: { settings: Settings }) {
     setVisible(true);
     requestAnimationFrame(() => search.current?.focus());
   });
+  // Open-clipboard shortcut pressed while the popup is open: History, or hide if already there.
+  useEvent("popup-history-shortcut", () => {
+    if (tab === "history") api.hidePopup();
+    else switchTab("history");
+  });
   // Hidden: drop Secure Clips state (revealed values, editors, typed passwords) and stop its timers.
   useEvent("popup-hidden", () => setVisible(false));
 

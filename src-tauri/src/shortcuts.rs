@@ -13,7 +13,7 @@ pub fn handle(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
     match action {
         Some(Action::OpenPopup) => {
             if !actions::continue_sequence(app) {
-                window::toggle_popup(app, Some("history"));
+                window::toggle_history(app);
             }
         }
         Some(Action::OpenPins) => window::show_popup(app, Some("pins")),

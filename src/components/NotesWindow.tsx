@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorText, Note, Settings } from "../lib/api";
 import { showContextMenu } from "../lib/contextMenu";
@@ -21,6 +22,12 @@ const fromNote = (n: Note): NoteDraft => ({
   modifiedAt: n.modifiedAt,
   readOnly: n.readOnly,
 });
+
+/**
+ * Popup only: edits that couldn't be saved when the Notes tab closed (folder offline, disk
+ * full…). The tab can't refuse to close, so they're kept here and come back when it reopens.
+ */
+let unsavedFromPopup: { draft: NoteDraft; error: string } | null = null;
 
 /** What the popup's Notes tab passes in: its search box and its key routing. */
 export interface PopupHost {
@@ -57,10 +64,15 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   const [notes, setNotes] = useState<Note[]>([]);
   const [ownQuery, setOwnQuery] = useState("");
   const query = popup ? popup.query : ownQuery;
-  const [draft, setDraftState] = useState<NoteDraft | null>(null);
-  const [dirty, setDirty] = useState(false);
-  const [status, setStatus] = useState<Status>("saved");
-  const [error, setError] = useState("");
+  const [restored] = useState(() => {
+    const r = inPopup ? unsavedFromPopup : null;
+    unsavedFromPopup = null;
+    return r;
+  });
+  const [draft, setDraftState] = useState<NoteDraft | null>(restored?.draft ?? null);
+  const [dirty, setDirty] = useState(!!restored);
+  const [status, setStatus] = useState<Status>(restored ? "error" : "saved");
+  const [error, setError] = useState(restored?.error ?? "");
   const [notice, setNotice] = useState("");
 
   const place = inPopup ? "popup" : "window";
@@ -68,11 +80,12 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   const [sidebar, setSidebar] = useStored(`notes.sidebar.${place}`, defaultWidth);
   const [collapsed, setCollapsed] = useStored(`notes.collapsed.${place}`, false);
 
-  const draftRef = useRef<NoteDraft | null>(null);
+  const draftRef = useRef<NoteDraft | null>(restored?.draft ?? null);
   const draftKey = useRef(0); // bumped when another note is opened, so a late save result is ignored
-  const dirtyRef = useRef(false);
+  const dirtyRef = useRef(!!restored);
+  const lastError = useRef("");
   const version = useRef(0); // bumped on every edit, so a finished save knows if more typing happened
-  const chain = useRef<Promise<void>>(Promise.resolve()); // saves run one after another
+  const chain = useRef<Promise<boolean>>(Promise.resolve(true)); // saves run one after another
   const timer = useRef<number | undefined>(undefined);
   const search = useRef<HTMLInputElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
@@ -100,13 +113,19 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
 
   // ---------- saving ----------
 
-  /** Saves the current draft now (queued behind any save already running). */
-  const flush = useCallback(() => {
+  /**
+   * Saves the current draft now (queued behind any save already running). Resolves to false if
+   * the edits couldn't be saved: callers must then not replace them (open another note, close…).
+   */
+  const flush = useCallback((): Promise<boolean> => {
     window.clearTimeout(timer.current);
     chain.current = chain.current.then(async () => {
       const d = draftRef.current;
-      if (!d || !dirtyRef.current || d.readOnly) return;
-      if (!d.name && !d.title.trim() && !d.body.trim()) return markDirty(false); // empty new note
+      if (!d || !dirtyRef.current || d.readOnly) return true;
+      if (!d.name && !d.title.trim() && !d.body.trim()) {
+        markDirty(false); // empty new note: nothing to keep
+        return true;
+      }
       const v = version.current;
       const key = draftKey.current;
       setStatus("saving");
@@ -122,18 +141,24 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
         if (r.notice) setNotice(r.notice);
         setStatus("saved");
         setError("");
+        lastError.current = "";
+        return true;
       } catch (e) {
+        lastError.current = errorText(e);
         setStatus("error");
-        setError(errorText(e));
+        setError(`Not saved: ${lastError.current}. Your text is still here; copy it somewhere safe if this keeps failing.`);
+        return false;
       }
     });
     return chain.current;
   }, []);
 
-  const openNote = async (n: Note) => {
-    await flush();
-    if (draftRef.current?.name === n.name && dirtyRef.current) return; // still typing in it
+  /** Opens `n`, after saving the open note. Returns false (and stays put) if that save failed. */
+  const openNote = async (n: Note): Promise<boolean> => {
+    if (!(await flush())) return false;
+    if (draftRef.current?.name === n.name && dirtyRef.current) return true; // still typing in it
     show(fromNote(n));
+    return true;
   };
 
   // ---------- loading ----------
@@ -207,16 +232,29 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   }, [draft, dirty]);
 
   // Popup: save when leaving the Notes tab (once, on unmount: not on every search keystroke).
+  // If that fails, keep the edits for when the tab opens again.
   useEffect(() => {
-    if (inPopup) return () => void flush();
+    if (!inPopup) return;
+    return () => {
+      void flush().then((ok) => {
+        if (!ok && draftRef.current) unsavedFromPopup = { draft: draftRef.current, error: lastError.current };
+      });
+    };
   }, []);
 
   // Window: save before closing, and re-read the folder when it comes back to the front.
   useEffect(() => {
     if (inPopup) return;
     const w = getCurrentWindow();
-    const unClose = w.onCloseRequested(async () => {
-      await flush();
+    const unClose = w.onCloseRequested(async (event) => {
+      if (await flush()) return;
+      const discard = await ask(`Your changes couldn't be saved (${lastError.current}). Close the window and lose them?`, {
+        title: "Changes not saved",
+        kind: "warning",
+        okLabel: "Close Without Saving",
+        cancelLabel: "Keep Editing",
+      });
+      if (!discard) event.preventDefault();
     });
     const onFocus = () => load();
     window.addEventListener("focus", onFocus);
@@ -236,7 +274,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   // ---------- actions ----------
 
   const newNote = async () => {
-    await flush();
+    if (!(await flush())) return;
     setOwnQuery("");
     show({ name: null, title: "", savedTitle: "", body: "", modifiedAt: null });
     requestAnimationFrame(() => titleInput.current?.focus());
@@ -260,8 +298,13 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   };
 
   const remove = async (name: string | null) => {
-    if (!name) return show(null);
-    await flush();
+    const ok = await flush();
+    if (!name) {
+      // A new note: once saved it has a file, which goes to the Trash like any other, so
+      // nothing typed is lost for good. Not saved (and not empty): keep it on screen.
+      name = draftRef.current?.name ?? null;
+      if (!name) return ok ? show(null) : undefined;
+    }
     const target = currentName(name)!;
     const i = notes.findIndex((x) => x.name === target);
     try {
@@ -278,7 +321,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
 
   /** Copies (or, in the popup, pastes into the previous app) the open note, after saving it. */
   const use = async (paste: boolean) => {
-    await flush();
+    if (!(await flush())) return; // don't copy the file's older text
     const name = draftRef.current?.name;
     if (!name) return;
     api
@@ -292,8 +335,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   const copy = () => use(false);
 
   const pasteNote = async (n: Note) => {
-    await openNote(n);
-    await use(true);
+    if (await openNote(n)) await use(true);
   };
 
   const openInWindow = () => void flush().then(() => api.openNotesWindow(draftRef.current?.name ?? undefined).catch(fail));
@@ -343,7 +385,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
         requestAnimationFrame(() => search.current?.focus());
         return;
       }
-      if (isCmd(e) && k === "w") return e.preventDefault(), void flush().then(() => getCurrentWindow().close());
+      if (isCmd(e) && k === "w") return e.preventDefault(), void getCurrentWindow().close(); // saves first (onCloseRequested)
       if (commonKey(e, typing)) e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
@@ -430,7 +472,9 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
           e.preventDefault();
           showContextMenu([
             ...(inPopup ? [{ text: "Paste", action: () => pasteNote(n) }] : []),
-            { text: "Copy Text", action: () => openNote(n).then(copy) },
+            { text: "Copy Text", action: async () => {
+                if (await openNote(n)) await copy();
+              } },
             { text: n.pinned ? "Unpin" : "Pin to Top", action: () => togglePin(n) },
             ...(inPopup ? [{ text: "Open in Notes Window", action: () => api.openNotesWindow(n.name).catch(fail) }] : []),
             { text: "Show Notes Folder", action: () => api.openNotesFolder().catch(fail) },
