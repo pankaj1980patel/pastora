@@ -207,7 +207,16 @@ pub fn list_notes(app: AppHandle, query: String) -> Res<Vec<Note>> {
 #[tauri::command(async)]
 pub fn use_note(app: AppHandle, name: String, paste: bool) -> Res<()> {
     let n = notes::read(&notes_dir(&app), &name)?;
-    put_on_clipboard(&app, "text", &n.body, None)?;
+    if n.read_only {
+        // Its text is shown with unreadable bytes replaced: pasting that would spread the damage.
+        return Err(notes::NOT_UTF8_COPY.into());
+    }
+    // The editor shows (and the user expects) plain \n line endings.
+    #[cfg(not(windows))]
+    let body = n.body.replace("\r\n", "\n");
+    #[cfg(windows)]
+    let body = n.body;
+    put_on_clipboard(&app, "text", &body, None)?;
     actions::deliver(&app, paste && state(&app).settings().auto_paste);
     Ok(())
 }
@@ -615,7 +624,14 @@ pub fn get_settings(app: AppHandle) -> Settings {
 }
 
 /// Saves settings and applies every side effect. Shortcut errors are reported and nothing changes.
-pub fn apply_settings(app: &AppHandle, mut new: Settings) -> Res<Settings> {
+pub fn apply_settings(app: &AppHandle, new: Settings) -> Res<Settings> {
+    apply_settings_with(app, new, true)
+}
+
+/// `strict_shortcuts`: refuse a newly chosen shortcut that another app already uses. Without it
+/// (resetting to the defaults) such a shortcut is kept but left unregistered, and Settings shows
+/// it as taken.
+fn apply_settings_with(app: &AppHandle, mut new: Settings, strict_shortcuts: bool) -> Res<Settings> {
     let st = state(app);
     let old = st.settings();
     new = new.sanitize();
@@ -626,7 +642,7 @@ pub fn apply_settings(app: &AppHandle, mut new: Settings) -> Res<Settings> {
         // other shortcuts keep working; refuse only a newly typed one, so the user can pick another.
         let failed = shortcuts::apply(app, &new.shortcuts)?;
         let before = shortcut_values(&old.shortcuts);
-        if let Some(taken) = failed.iter().find(|f| !before.contains(f)) {
+        if let Some(taken) = failed.iter().find(|f| strict_shortcuts && !before.contains(f)) {
             let _ = shortcuts::apply(app, &old.shortcuts);
             return Err(format!("“{taken}” is already used by another app. Pick another shortcut."));
         }
@@ -662,7 +678,7 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Res<Settings> {
 pub fn reset_shortcuts(app: AppHandle) -> Res<Settings> {
     let mut s = state(&app).settings();
     s.shortcuts = Default::default();
-    apply_settings(&app, s)
+    apply_settings_with(&app, s, false)
 }
 
 /// minutes: 0 = resume, -1 = until resumed.

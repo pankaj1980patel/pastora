@@ -6,6 +6,7 @@ mod keychain;
 mod notes;
 mod pins;
 mod platform;
+mod quit;
 mod settings;
 mod shortcuts;
 mod state;
@@ -45,8 +46,10 @@ pub fn run() {
 
             window::apply_window_settings(&handle);
             tray::create(&handle)?;
-            if let Err(e) = shortcuts::apply(&handle, &settings.shortcuts) {
-                log::warn!("shortcuts: {e}");
+            match shortcuts::apply(&handle, &settings.shortcuts) {
+                Ok(failed) if !failed.is_empty() => shortcuts::warn_taken(&handle, failed),
+                Ok(_) => {}
+                Err(e) => log::warn!("shortcuts: {e}"),
             }
             // Keep the login item in sync with the saved setting. Re-enabling on every launch
             // rewrites it with the current app path, so it keeps working if the app is moved.
@@ -65,6 +68,23 @@ pub fn run() {
                 window::show_popup(&handle, None);
             }
             Ok(())
+        })
+        // The standard app menu, with a Quit (⌘Q) that saves open notes before quitting.
+        .menu(|app| {
+            let menu = tauri::menu::Menu::default(app)?;
+            #[cfg(target_os = "macos")]
+            if let Some(tauri::menu::MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
+                if let Some(standard_quit) = first.items()?.pop() {
+                    first.remove(&standard_quit)?;
+                }
+                first.append(&tauri::menu::MenuItem::with_id(app, quit::MENU_ID, "Quit Pastora", true, Some("CmdOrCtrl+Q"))?)?;
+            }
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            if event.id() == quit::MENU_ID {
+                app.exit(0);
+            }
         })
         .on_window_event(window::on_window_event)
         .invoke_handler(tauri::generate_handler![
@@ -135,13 +155,19 @@ pub fn run() {
             commands::install_update,
             commands::dismiss_update,
             commands::open_url,
+            quit::notes_dirty,
+            quit::quit_continue,
+            quit::quit_cancel,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Pastora")
-        .run(|_app, event| {
+        .run(|app, event| match event {
             // Closing the settings window must not quit the menu bar app.
-            if let RunEvent::ExitRequested { api, code: None, .. } = event {
-                api.prevent_exit();
+            RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            // Quit: wait for unsaved note edits to be saved.
+            RunEvent::ExitRequested { api, code: Some(c), .. } if c != tauri::RESTART_EXIT_CODE => {
+                quit::on_exit_requested(app, &api)
             }
+            _ => {}
         });
 }

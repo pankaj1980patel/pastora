@@ -171,6 +171,11 @@ export const api = {
   listHistory: (query: string, limit = 100, offset = 0) =>
     invoke<Clip[]>("list_history", { query, limit, offset }),
   getClip: (id: number) => invoke<Clip>("get_clip", { id }),
+  /** This window's note editor has (or no longer has) unsaved edits; a quit waits for them. */
+  notesDirty: (dirty: boolean) => invoke<void>("notes_dirty", { dirty }),
+  /** Answer to "app-will-quit": edits saved (or given up), or keep editing. */
+  quitContinue: () => invoke<void>("quit_continue"),
+  quitCancel: () => invoke<void>("quit_cancel"),
   deleteClip: (id: number) => invoke<void>("delete_clip", { id }),
   clearHistory: () => invoke<void>("clear_history"),
   useItem: (source: "history" | "pin", id: number, paste: boolean, plain?: string) =>

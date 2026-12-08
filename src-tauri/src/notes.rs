@@ -4,11 +4,11 @@
 //! the body, and the file's modified time is "last edited". Pinned notes are listed, in order,
 //! in a hidden `.pastora.json` in the same folder.
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const EXT: &str = ".txt";
 const META: &str = ".pastora.json";
@@ -64,11 +64,30 @@ fn path_of(dir: &Path, name: &str) -> Res<PathBuf> {
 }
 
 /// Writes through a temp file and a rename, so a crash never leaves a half-written file.
+///
+/// A symlinked note is written where the link points, so the link stays a link. The temp file
+/// starts as a copy of the old file, so the saved file keeps its permissions and (on macOS) its
+/// extended attributes, such as Finder tags.
 fn write_atomic(path: &Path, data: &[u8]) -> Res<()> {
-    let file = path.file_name().and_then(|n| n.to_str()).ok_or("Invalid path")?;
-    let tmp = path.with_file_name(format!(".{file}.tmp"));
-    fs::write(&tmp, data).map_err(io)?;
-    fs::rename(&tmp, path).map_err(|e| {
+    use std::io::Write;
+    let target = match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path).map_err(io)?,
+        _ => path.to_path_buf(),
+    };
+    let file = target.file_name().and_then(|n| n.to_str()).ok_or("Invalid path")?;
+    let tmp = target.with_file_name(format!(".{file}.tmp"));
+    let _ = fs::remove_file(&tmp);
+    let write = || -> std::io::Result<()> {
+        if target.exists() {
+            fs::copy(&target, &tmp)?;
+        }
+        let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, &target)
+    };
+    write().map_err(|e| {
         let _ = fs::remove_file(&tmp);
         io(e)
     })
@@ -215,13 +234,40 @@ fn modified_ms(meta: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-/// Text of files already read, keyed by path and checked against modified time and size, so
-/// listing (on every search keystroke, focus and popup show) only reads files that changed.
+/// Text of files already read, keyed by path, so listing (on every search keystroke, focus and
+/// popup show) only reads files that changed. Only the current folder's files are kept.
 struct Cached {
-    modified: Option<SystemTime>,
-    len: u64,
+    stamp: Stamp,
     body: String,
     read_only: bool,
+}
+
+/// What tells a file changed. Besides modified time and size, the inode (changed by an atomic
+/// save) and the change time (by any write) catch an edit that keeps the size within one tick.
+#[derive(PartialEq, Clone, Copy)]
+struct Stamp {
+    modified: SystemTime,
+    len: u64,
+    ino: u64,
+    changed: i128,
+}
+
+/// `None`: don't trust a cached copy. Files modified in the last few seconds are always read
+/// again, since coarse timestamps (FAT, network drives) can't tell two quick edits apart.
+fn stamp(meta: &fs::Metadata) -> Option<Stamp> {
+    let modified = meta.modified().ok()?;
+    let age = SystemTime::now().duration_since(modified).unwrap_or_default();
+    if age < Duration::from_secs(3) {
+        return None;
+    }
+    #[cfg(unix)]
+    let (ino, changed) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ino(), meta.ctime() as i128 * 1_000_000_000 + meta.ctime_nsec() as i128)
+    };
+    #[cfg(not(unix))]
+    let (ino, changed) = (0, 0);
+    Some(Stamp { modified, len: meta.len(), ino, changed })
 }
 
 fn cache() -> &'static Mutex<HashMap<PathBuf, Cached>> {
@@ -243,14 +289,17 @@ fn read_note(dir: &Path, name: &str, pinned: bool) -> Option<Note> {
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return None;
     }
-    let modified = meta.modified().ok();
+    let stamp = stamp(&meta);
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    let hit = c.get(&path).filter(|e| modified.is_some() && e.modified == modified && e.len == meta.len());
+    let hit = c.get(&path).filter(|e| Some(e.stamp) == stamp);
     let (body, read_only) = match hit {
         Some(e) => (e.body.clone(), e.read_only),
         None => {
             let (body, read_only) = decode(fs::read(&path).ok()?);
-            c.insert(path, Cached { modified, len: meta.len(), body: body.clone(), read_only });
+            match stamp {
+                Some(stamp) => c.insert(path, Cached { stamp, body: body.clone(), read_only }),
+                None => c.remove(&path),
+            };
             (body, read_only)
         }
     };
@@ -265,22 +314,36 @@ fn read_note(dir: &Path, name: &str, pinned: bool) -> Option<Note> {
 }
 
 /// Pinned notes first (in pinned order), then the rest, newest first.
+///
+/// A folder that can't be read is an error, not an empty list: an unmounted drive must not look
+/// as if every note was deleted. Only a folder that isn't made yet (it's created with the first
+/// note), inside a folder that is there, counts as empty.
 pub fn list(dir: &Path, query: &str) -> Res<Vec<Note>> {
-    let Ok(entries) = fs::read_dir(dir) else { return Ok(vec![]) };
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.parent().is_some_and(|p| p.is_dir()) => {
+            return Ok(vec![])
+        }
+        Err(e) => return Err(format!("Couldn't open the notes folder {}: {e}", dir.display())),
+    };
     let meta = load_meta(dir).unwrap_or_default();
     let q = query.trim().to_lowercase();
+    let mut seen = HashSet::new();
     let mut notes: Vec<Note> = entries
         .filter_map(|e| e.ok())
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|n| check_name(n).is_ok())
+        .inspect(|n| {
+            seen.insert(dir.join(n));
+        })
         .filter_map(|n| {
             let pinned = meta.pinned.contains(&n);
             read_note(dir, &n, pinned)
         })
         .filter(|n| q.is_empty() || n.title.to_lowercase().contains(&q) || n.body.to_lowercase().contains(&q))
         .collect();
-    // Forget cached files of this folder that are gone.
-    cache().lock().unwrap_or_else(|e| e.into_inner()).retain(|p, _| p.parent() != Some(dir) || p.exists());
+    // Keep only this folder's files that are still there (not those of earlier folders).
+    cache().lock().unwrap_or_else(|e| e.into_inner()).retain(|p, _| seen.contains(p));
     let rank = |n: &Note| meta.pinned.iter().position(|p| p == &n.name).unwrap_or(usize::MAX);
     notes.sort_by(|a, b| rank(a).cmp(&rank(b)).then(b.modified_at.cmp(&a.modified_at)).then(a.name.cmp(&b.name)));
     Ok(notes)
@@ -384,14 +447,18 @@ pub fn update(dir: &Path, name: &str, title: Option<&str>, body: &str, expected_
 
     let stem = title.map(|t| clean_title(t, body));
     let Some(stem) = stem.filter(|s| s != title_of(name)) else { return saved(dir, name.to_string()) };
+    // Read the pins before renaming: if they can't be read, a renamed note would lose its pin
+    // (the pin list would still name the old file), so don't rename.
+    let Ok(mut m) = load_meta(dir) else {
+        return renamed_failed(dir, name, format!("Saved, but the file wasn't renamed. {BAD_META_RENAME}"));
+    };
     let new_name = match rename_no_clobber(dir, name, &stem) {
         Ok(n) => n,
         Err(e) => return renamed_failed(dir, name, format!("Saved, but the file couldn't be renamed: {e}")),
     };
     if new_name != name {
-        // Carry the pin over (and drop a stale pin for the new name). An unreadable pin list
-        // is left alone: there is nothing safe to update.
-        if let Ok(mut m) = load_meta(dir) {
+        // Carry the pin over (and drop a stale pin for the new name).
+        {
             let was_pinned = m.pinned.iter().any(|p| p == name);
             let stale = m.pinned.iter().any(|p| *p == new_name);
             if was_pinned || stale {
@@ -419,6 +486,12 @@ fn renamed_failed(dir: &Path, name: &str, msg: String) -> Res<Saved> {
     s.rename_error = Some(msg);
     Ok(s)
 }
+
+const BAD_META_RENAME: &str =
+    "The pin list (.pastora.json) in the notes folder can't be read, and renaming would lose this note's pin. Fix or delete that file.";
+
+pub const NOT_UTF8_COPY: &str =
+    "This file isn't UTF-8 text, so it can't be copied without damaging it. Open it in the app that made it, or save it as UTF-8.";
 
 pub const NOT_UTF8: &str =
     "This file isn't UTF-8 text (it was probably made in another editor), so Pastora opens it read-only to avoid damaging it.";
@@ -533,10 +606,13 @@ mod tests {
         let a = create(&d, "A", "a").unwrap().name;
         fs::write(d.join(META), "{ half-synced").unwrap();
         assert!(set_pinned(&d, &a, true).is_err());
-        // Renames still work but leave the pin file alone.
-        update(&d, &a, Some("B"), "a", None).unwrap();
+        // The text is saved but the note isn't renamed (that would lose its pin), and says why.
+        let s = update(&d, &a, Some("B"), "new", None).unwrap();
+        assert_eq!(s.name, a);
+        assert!(s.rename_error.is_some());
+        assert_eq!(fs::read_to_string(d.join(&a)).unwrap(), "new");
         assert_eq!(fs::read_to_string(d.join(META)).unwrap(), "{ half-synced");
-        assert_eq!(names(&d, ""), vec!["B.txt".to_string()]);
+        assert_eq!(names(&d, ""), vec![a.clone()]);
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -669,5 +745,93 @@ mod tests {
         assert_eq!(clean_title("COM0", ""), "COM0");
         assert_eq!(clean_title("Console", ""), "Console");
         assert_eq!(clean_title("Notes...", ""), "Notes");
+    }
+
+    fn set_old_mtime(path: &Path) {
+        let old = SystemTime::now() - Duration::from_secs(60);
+        fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+    }
+
+    #[test]
+    fn same_size_edit_in_the_same_tick_is_seen() {
+        let d = temp_dir();
+        create(&d, "A", "aaaa").unwrap();
+        let p = d.join("A.txt");
+        set_old_mtime(&p);
+        let when = fs::metadata(&p).unwrap().modified().unwrap();
+        assert_eq!(list(&d, "").unwrap()[0].body, "aaaa"); // cached now
+        fs::write(&p, "bbbb").unwrap();
+        fs::File::options().write(true).open(&p).unwrap().set_modified(when).unwrap();
+        assert_eq!(list(&d, "").unwrap()[0].body, "bbbb");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn cache_keeps_only_the_current_folder() {
+        let (d1, d2) = (temp_dir(), temp_dir());
+        create(&d1, "A", "a").unwrap();
+        create(&d2, "B", "b").unwrap();
+        set_old_mtime(&d1.join("A.txt"));
+        set_old_mtime(&d2.join("B.txt"));
+        list(&d1, "").unwrap();
+        list(&d2, "").unwrap();
+        let c = cache().lock().unwrap();
+        assert!(!c.keys().any(|p| p.parent() == Some(d1.as_path())));
+        assert!(c.contains_key(&d2.join("B.txt")));
+        drop(c);
+        fs::remove_dir_all(d1).unwrap();
+        fs::remove_dir_all(d2).unwrap();
+    }
+
+    #[test]
+    fn missing_drive_is_an_error_but_a_new_folder_is_empty() {
+        let d = temp_dir();
+        assert!(list(&d.join("not made yet"), "").unwrap().is_empty());
+        assert!(list(&d.join("gone drive").join("Notes"), "").is_err());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_folder_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp_dir();
+        create(&d, "A", "a").unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o000)).unwrap();
+        let r = list(&d, "");
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r.is_err());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_symlinks_and_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp_dir();
+        let real = temp_dir().join("real.txt");
+        fs::write(&real, "old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&real, d.join("Link.txt")).unwrap();
+        update(&d, "Link.txt", None, "new", None).unwrap();
+        assert!(fs::symlink_metadata(d.join("Link.txt")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+        assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
+        fs::remove_dir_all(real.parent().unwrap()).unwrap();
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn saving_keeps_extended_attributes() {
+        use std::process::Command;
+        let d = temp_dir();
+        let p = d.join(create(&d, "A", "old").unwrap().name);
+        assert!(Command::new("xattr").args(["-w", "com.example.tag", "kept"]).arg(&p).status().unwrap().success());
+        update(&d, "A.txt", None, "new", None).unwrap();
+        let out = Command::new("xattr").args(["-p", "com.example.tag"]).arg(&p).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "kept");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "new");
+        fs::remove_dir_all(d).unwrap();
     }
 }

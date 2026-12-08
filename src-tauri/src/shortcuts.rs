@@ -70,3 +70,30 @@ pub fn apply(app: &AppHandle, sc: &Shortcuts) -> Result<Vec<String>, String> {
     *state(app).shortcut_failed.lock().unwrap_or_else(|e| e.into_inner()) = failed.clone();
     Ok(failed)
 }
+
+/// At startup: tells the user that shortcuts another app already uses won't work, instead of
+/// them silently doing nothing.
+pub fn warn_taken(app: &AppHandle, failed: Vec<String>) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let keys = failed.iter().map(|k| format!("“{k}”")).collect::<Vec<_>>().join(", ");
+    let (what, it) = if failed.len() == 1 { ("shortcut", "it") } else { ("shortcuts", "them") };
+    let text = format!(
+        "Another app already uses the {what} {keys}, so Pastora's {what} won't work. Change or clear {it} in Settings → Shortcuts."
+    );
+    let app = app.clone();
+    // After startup, so the dialog doesn't hold up the app coming up.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let opener = app.clone();
+        app.dialog()
+            .message(text)
+            .title("Shortcut not available")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom("Open Settings".into(), "Not Now".into()))
+            .show(move |open| {
+                if open {
+                    window::open_settings(&opener, Some("shortcuts"));
+                }
+            });
+    });
+}

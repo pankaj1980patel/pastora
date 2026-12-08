@@ -273,6 +273,7 @@ pub fn open_notes(app: &AppHandle, note: Option<&str>) {
     };
     let built = WebviewWindowBuilder::new(app, NOTES, WebviewUrl::App(url.into()))
         .title("Pastora Notes")
+        .content_protected(state(app).settings().hide_from_screen_capture)
         .inner_size(900.0, 620.0)
         .min_inner_size(600.0, 400.0)
         .resizable(true)
@@ -295,6 +296,9 @@ fn percent_encode(s: &str) -> String {
 }
 
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    if let WindowEvent::Destroyed = event {
+        crate::quit::forget(window.label());
+    }
     if window.label() != POPUP {
         return;
     }
@@ -309,6 +313,10 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 
 pub fn apply_window_settings(app: &AppHandle) {
     let s = state(app).settings();
+    // Notes can be as private as clips: keep them out of screen shares too.
+    if let Some(w) = app.get_webview_window(NOTES) {
+        let _ = w.set_content_protected(s.hide_from_screen_capture);
+    }
     if let Some(w) = popup(app) {
         let _ = w.set_content_protected(s.hide_from_screen_capture);
         // The size is applied (per screen) each time the popup opens.

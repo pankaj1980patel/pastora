@@ -74,6 +74,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   const [status, setStatus] = useState<Status>(restored ? "error" : "saved");
   const [error, setError] = useState(restored?.error ?? "");
   const [notice, setNotice] = useState("");
+  const [listError, setListError] = useState(""); // the folder couldn't be read (offline drive…)
 
   const place = inPopup ? "popup" : "window";
   const defaultWidth = inPopup ? 170 : 256;
@@ -169,6 +170,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
     try {
       const rows = await api.listNotes(query);
       if (id !== req.current) return;
+      setListError("");
       setNotes(rows);
       if (wanted.current) {
         const n = rows.find((r) => r.name === wanted.current);
@@ -192,7 +194,8 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
       }
       if (!draftRef.current && rows.length > 0) show(fromNote(rows[0]));
     } catch (e) {
-      if (id === req.current) setError(errorText(e));
+      // Keep the list and the open note: the folder may only be offline for now.
+      if (id === req.current) setListError(errorText(e));
     }
   }, [query]);
 
@@ -230,6 +233,23 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
     timer.current = window.setTimeout(flush, AUTOSAVE_MS);
     return () => window.clearTimeout(timer.current);
   }, [draft, dirty]);
+
+  // Tell the app about unsaved edits, so quitting waits for them to be saved.
+  useEffect(() => {
+    void api.notesDirty(dirty).catch(() => {});
+  }, [dirty]);
+  useEffect(() => () => void api.notesDirty(false).catch(() => {}), []);
+  useEvent("app-will-quit", async () => {
+    if (!dirtyRef.current) return;
+    if (await flush()) return void api.quitContinue();
+    const discard = await ask(`Your changes couldn't be saved (${lastError.current}). Quit and lose them?`, {
+      title: "Changes not saved",
+      kind: "warning",
+      okLabel: "Quit Without Saving",
+      cancelLabel: "Keep Editing",
+    });
+    void (discard ? api.quitContinue() : api.quitCancel());
+  });
 
   // Popup: save when leaving the Notes tab (once, on unmount: not on every search keystroke).
   // If that fails, keep the edits for when the tab opens again.
@@ -551,8 +571,11 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
               <IconButton icon="plus" title={keys("New note (⌘N)")} onClick={newNote} />
               {listToggle}
             </div>
+            {listError && (
+              <div className="mx-2 mb-1 rounded bg-red-500/10 px-2 py-1 text-[11px] text-red-600 dark:text-red-400">{listError}</div>
+            )}
             <div ref={listRef} className="flex-1 overflow-y-auto overflow-x-hidden px-1.5 pb-2">
-              {notes.length === 0 ? (
+              {notes.length === 0 && listError ? null : notes.length === 0 ? (
                 <div className="px-3 py-6 text-center text-neutral-500">{query ? "No matching notes" : "No notes yet"}</div>
               ) : (
                 <>
