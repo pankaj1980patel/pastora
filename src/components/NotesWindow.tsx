@@ -239,8 +239,8 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
     void api.notesDirty(dirty).catch(() => {});
   }, [dirty]);
   useEffect(() => () => void api.notesDirty(false).catch(() => {}), []);
+  // Always answer, even with nothing to save (an autosave may have just finished): the quit waits.
   useEvent("app-will-quit", async () => {
-    if (!dirtyRef.current) return;
     if (await flush()) return void api.quitContinue();
     const discard = await ask(`Your changes couldn't be saved (${lastError.current}). Quit and lose them?`, {
       title: "Changes not saved",

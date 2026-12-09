@@ -297,7 +297,7 @@ fn percent_encode(s: &str) -> String {
 
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     if let WindowEvent::Destroyed = event {
-        crate::quit::forget(window.label());
+        crate::quit::forget(window.app_handle(), window.label());
     }
     if window.label() != POPUP {
         return;

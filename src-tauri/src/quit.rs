@@ -41,36 +41,38 @@ pub fn on_exit_requested(app: &AppHandle, api: &ExitRequestApi) {
     let _ = app.emit("app-will-quit", ());
 }
 
-fn finish(app: &AppHandle) {
-    GO.store(true, Ordering::SeqCst);
-    app.exit(0);
-}
-
-/// A window's note editor has (or no longer has) unsaved edits.
-#[tauri::command]
-pub fn notes_dirty(window: Window, dirty: bool) {
-    let label = window.label().to_string();
-    let mut d = lock(&DIRTY);
-    if dirty {
-        d.insert(label);
-    } else {
-        d.remove(&label);
-    }
-}
-
-/// The window's edits are saved (or the user chose to lose them): quit once every window agrees.
-#[tauri::command]
-pub fn quit_continue(app: AppHandle, window: Window) {
-    let label = window.label().to_string();
-    lock(&DIRTY).remove(&label);
+/// A window no longer holds up a waiting quit; the quit goes ahead once no window does.
+fn release(app: &AppHandle, label: &str) {
     let mut waiting = lock(&WAITING);
     let Some(w) = waiting.as_mut() else { return };
-    w.remove(&label);
+    w.remove(label);
     if w.is_empty() {
         *waiting = None;
         drop(waiting);
-        finish(&app);
+        GO.store(true, Ordering::SeqCst);
+        app.exit(0);
     }
+}
+
+/// A window's note editor has (or no longer has) unsaved edits. Saved (e.g. by the autosave,
+/// before the quit request reached the window) also releases a waiting quit.
+#[tauri::command]
+pub fn notes_dirty(app: AppHandle, window: Window, dirty: bool) {
+    let label = window.label().to_string();
+    if dirty {
+        lock(&DIRTY).insert(label);
+    } else {
+        lock(&DIRTY).remove(&label);
+        release(&app, &label);
+    }
+}
+
+/// Answer to `app-will-quit`: the window's edits are saved, it had none, or the user chose to
+/// lose them. Its unsaved state is left as reported, so if another window calls the quit off,
+/// the next quit still waits for this one.
+#[tauri::command]
+pub fn quit_continue(app: AppHandle, window: Window) {
+    release(&app, window.label());
 }
 
 /// The user wants to keep editing: the quit is called off.
@@ -79,7 +81,8 @@ pub fn quit_cancel() {
     *lock(&WAITING) = None;
 }
 
-/// A closed window has nothing left to save.
-pub fn forget(label: &str) {
+/// A closed window has nothing left to save, and no longer holds up a quit.
+pub fn forget(app: &AppHandle, label: &str) {
     lock(&DIRTY).remove(label);
+    release(app, label);
 }

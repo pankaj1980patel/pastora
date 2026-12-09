@@ -68,7 +68,10 @@ fn path_of(dir: &Path, name: &str) -> Res<PathBuf> {
 /// A symlinked note is written where the link points, so the link stays a link. The temp file
 /// starts as a copy of the old file, so the saved file keeps its permissions and (on macOS) its
 /// extended attributes, such as Finder tags.
-fn write_atomic(path: &Path, data: &[u8]) -> Res<()> {
+///
+/// `unchanged_since`: the modified time the caller checked. It is checked again just before the
+/// rename, so a change made meanwhile (sync, another app) gives `CONFLICT` instead of being lost.
+fn write_atomic(path: &Path, data: &[u8], unchanged_since: Option<i64>) -> Res<()> {
     use std::io::Write;
     let target = match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path).map_err(io)?,
@@ -85,12 +88,24 @@ fn write_atomic(path: &Path, data: &[u8]) -> Res<()> {
         f.write_all(data)?;
         f.sync_all()?;
         drop(f);
+        if let Some(t) = unchanged_since {
+            if fs::metadata(&target).map(|m| modified_ms(&m)).ok() != Some(t) {
+                return Err(std::io::Error::other(CONFLICT));
+            }
+        }
         fs::rename(&tmp, &target)
     };
     write().map_err(|e| {
         let _ = fs::remove_file(&tmp);
         io(e)
     })
+}
+
+/// Changes to notes and pins run one at a time, so two windows saving at once (the popup and the
+/// Notes window) can't slip between each other's conflict check and write.
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The pin list. A missing file means no pins; a file that can't be read or parsed (e.g. a
@@ -107,11 +122,31 @@ const BAD_META: &str =
     "The pin list (.pastora.json) in the notes folder can't be read, so pins weren't changed. Fix or delete that file.";
 
 fn save_meta(dir: &Path, m: &Meta) -> Res<()> {
-    write_atomic(&dir.join(META), &serde_json::to_vec_pretty(m).map_err(io)?)
+    write_atomic(&dir.join(META), &serde_json::to_vec_pretty(m).map_err(io)?, None)
 }
+
+/// Added to the title of a copy saved because the note changed elsewhere (see the frontend's
+/// `saveNote`). Kept when a long title is shortened, so the copy still says what it is.
+pub const CONFLICT_SUFFIX: &str = " (conflicted copy)";
 
 /// Turns a title into a safe file stem: no path or reserved characters, trimmed, capped.
 fn clean_title(title: &str, body: &str) -> String {
+    if let Some(base) = title.strip_suffix(CONFLICT_SUFFIX) {
+        let room = (MAX_TITLE - CONFLICT_SUFFIX.chars().count(), MAX_TITLE_BYTES - CONFLICT_SUFFIX.len());
+        let base = shorten(base, room).or_else(|| shorten(first_line(body), room)).unwrap_or_else(|| "Untitled".into());
+        return format!("{base}{CONFLICT_SUFFIX}");
+    }
+    let room = (MAX_TITLE, MAX_TITLE_BYTES);
+    shorten(title, room).or_else(|| shorten(first_line(body), room)).unwrap_or_else(|| "Untitled".into())
+}
+
+fn first_line(body: &str) -> &str {
+    body.lines().find(|l| !l.trim().is_empty()).unwrap_or("")
+}
+
+/// A safe file stem from `s`, at most `max_chars` characters and `max_bytes` bytes; `None` if
+/// nothing is left.
+fn shorten(s: &str, (max_chars, max_bytes): (usize, usize)) -> Option<String> {
     let pick = |s: &str| -> String {
         let s: String = s
             .chars()
@@ -120,8 +155,8 @@ fn clean_title(title: &str, body: &str) -> String {
         let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
         let s = s.trim_start_matches('.').trim().to_string();
         let mut out = String::new();
-        for c in s.chars().take(MAX_TITLE) {
-            if out.len() + c.len_utf8() > MAX_TITLE_BYTES {
+        for c in s.chars().take(max_chars) {
+            if out.len() + c.len_utf8() > max_bytes {
                 break; // only between characters
             }
             out.push(c);
@@ -130,16 +165,7 @@ fn clean_title(title: &str, body: &str) -> String {
         let out = out.trim_end_matches(['.', ' ']).to_string();
         avoid_reserved(out)
     };
-    let t = pick(title);
-    if !t.is_empty() {
-        return t;
-    }
-    let first = pick(body.lines().find(|l| !l.trim().is_empty()).unwrap_or(""));
-    if first.is_empty() {
-        "Untitled".into()
-    } else {
-        first
-    }
+    Some(pick(s)).filter(|t| !t.is_empty())
 }
 
 /// Windows can't create files named CON, NUL, COM1… (with any extension), so notes synced or
@@ -394,6 +420,7 @@ fn forget_stale_pin(dir: &Path, name: &str) {
 /// Creates a note under the first free name for its title. Never replaces a file.
 pub fn create(dir: &Path, title: &str, body: &str) -> Res<Saved> {
     use std::io::Write;
+    let _guard = write_lock();
     ensure_dir(dir)?;
     let stem = clean_title(title, body);
     for cand in candidates(&stem) {
@@ -426,6 +453,7 @@ pub fn create(dir: &Path, title: &str, body: &str) -> Res<Saved> {
 /// A file that isn't UTF-8 is refused (it would be damaged), and Windows line endings (CRLF)
 /// are kept: the editor works with `\n` only.
 pub fn update(dir: &Path, name: &str, title: Option<&str>, body: &str, expected_modified: Option<i64>) -> Res<Saved> {
+    let _guard = write_lock();
     let path = path_of(dir, name)?;
     let meta = fs::metadata(&path).map_err(|_| GONE.to_string())?;
     if !meta.is_file() {
@@ -443,7 +471,7 @@ pub fn update(dir: &Path, name: &str, title: Option<&str>, body: &str, expected_
     } else {
         body.to_string()
     };
-    write_atomic(&path, text.as_bytes())?;
+    write_atomic(&path, text.as_bytes(), Some(modified_ms(&meta)))?;
 
     let stem = title.map(|t| clean_title(t, body));
     let Some(stem) = stem.filter(|s| s != title_of(name)) else { return saved(dir, name.to_string()) };
@@ -498,6 +526,7 @@ pub const NOT_UTF8: &str =
 
 /// Moves the note to the Trash (not a permanent delete: it is the user's file).
 pub fn delete(dir: &Path, name: &str) -> Res<()> {
+    let _guard = write_lock();
     let path = path_of(dir, name)?;
     if path.exists() {
         trash::delete(&path).map_err(|e| format!("Couldn't move the note to the Trash: {e}"))?;
@@ -508,6 +537,7 @@ pub fn delete(dir: &Path, name: &str) -> Res<()> {
 
 /// Pins or unpins a note. Pins of files that are briefly missing (e.g. mid-sync) are kept.
 pub fn set_pinned(dir: &Path, name: &str, pinned: bool) -> Res<()> {
+    let _guard = write_lock();
     check_name(name)?;
     let mut m = load_meta(dir)?;
     m.pinned.retain(|p| p != name);
@@ -832,6 +862,30 @@ mod tests {
         let out = Command::new("xattr").args(["-p", "com.example.tag"]).arg(&p).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "kept");
         assert_eq!(fs::read_to_string(&p).unwrap(), "new");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn long_conflicted_copy_keeps_its_suffix() {
+        let d = temp_dir();
+        let long = "x".repeat(150);
+        let n = create(&d, &format!("{long}{CONFLICT_SUFFIX}"), "b").unwrap().name;
+        assert!(n.ends_with(&format!("{CONFLICT_SUFFIX}.txt")), "{n}");
+        assert!(n.chars().count() <= MAX_TITLE + EXT.len());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn change_during_a_save_is_a_conflict() {
+        let d = temp_dir();
+        create(&d, "A", "old").unwrap();
+        let p = d.join("A.txt");
+        set_old_mtime(&p);
+        let checked = modified_ms(&fs::metadata(&p).unwrap());
+        fs::write(&p, "from sync").unwrap(); // lands after the check, before the rename
+        assert_eq!(write_atomic(&p, b"mine", Some(checked)).unwrap_err(), CONFLICT);
+        assert_eq!(fs::read_to_string(&p).unwrap(), "from sync");
+        assert!(!d.join(".A.txt.tmp").exists());
         fs::remove_dir_all(d).unwrap();
     }
 }
