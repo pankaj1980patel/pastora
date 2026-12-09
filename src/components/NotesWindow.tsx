@@ -15,6 +15,18 @@ type Status = "saved" | "saving" | "error";
 
 const AUTOSAVE_MS = 700;
 
+/**
+ * A row's one-line preview: the text after the first line (or the first line, if that's all).
+ * Looks at the start of the note only: rows render on every keystroke in the editor, and a
+ * note can be up to 1 MB.
+ */
+function preview(body: string): string {
+  const head = body.slice(0, 400);
+  const i = head.indexOf("\n");
+  const rest = i < 0 ? "" : head.slice(i + 1).replace(/\s+/g, " ").trim();
+  return firstLine(rest || head, 80);
+}
+
 const fromNote = (n: Note): NoteDraft => ({
   name: n.name,
   title: n.title,
@@ -113,6 +125,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   const [error, setError] = useState(restored?.error ?? "");
   const [notice, setNotice] = useState("");
   const [listError, setListError] = useState(""); // the folder couldn't be read (offline drive…)
+  const [listWarning, setListWarning] = useState(""); // e.g. the pin list can't be read
 
   const place = inPopup ? "popup" : "window";
   const defaultWidth = inPopup ? 170 : 256;
@@ -207,9 +220,10 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   const load = useCallback(async () => {
     const id = ++req.current;
     try {
-      const rows = await api.listNotes(query);
+      const { notes: rows, warning } = await api.listNotes(query);
       if (id !== req.current) return;
       setListError("");
+      setListWarning(warning ?? "");
       setNotes(rows);
       if (wanted.current) {
         const n = rows.find((r) => r.name === wanted.current);
@@ -266,11 +280,15 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
     load();
   }, [settings.notesDir]);
 
-  // Autosave shortly after typing stops.
+  // Autosave shortly after typing stops. Not while the title is being typed: each save renames
+  // the file, so a slow "Groceries" would make Gro.txt, then Groceries.txt. The title is saved
+  // when its field loses focus (Enter, a click elsewhere, Escape), or on close, switch or quit.
   useEffect(() => {
     if (!dirty) return;
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(flush, AUTOSAVE_MS);
+    timer.current = window.setTimeout(() => {
+      if (document.activeElement !== titleInput.current) void flush();
+    }, AUTOSAVE_MS);
     return () => window.clearTimeout(timer.current);
   }, [draft, dirty]);
 
@@ -351,12 +369,11 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
     await flush();
     const name = wasOpen ? draftRef.current?.name : n.name;
     if (!name) return;
-    // From the folder, not the list on screen: a save just now may have renamed the file.
-    const rows = await api.listNotes("").catch(() => notes);
-    const pinned = rows.find((x) => x.name === name)?.pinned ?? false;
+    // Judged by the pin list on disk, not the list on screen: a save just now may have renamed
+    // the file, and reading one small file is quicker than listing every note.
     api
-      .setNotePinned(name, !pinned)
-      .then(() => popup?.onToast(pinned ? "Unpinned" : "Pinned"))
+      .toggleNotePinned(name)
+      .then((pinned) => popup?.onToast(pinned ? "Pinned" : "Unpinned"))
       .catch(fail);
   };
 
@@ -573,7 +590,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
         </div>
         <div className={`flex gap-2 text-[11px] ${active ? "text-white/75" : "text-neutral-500"}`}>
           <span className="shrink-0">{when(n.modifiedAt)}</span>
-          <span className="min-w-0 truncate">{firstLine(n.body.split("\n").slice(1).join(" ") || n.body, 80)}</span>
+          <span className="min-w-0 truncate">{preview(n.body)}</span>
         </div>
       </div>
     );
@@ -622,6 +639,9 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
             </div>
             {listError && (
               <div className="mx-2 mb-1 rounded bg-red-500/10 px-2 py-1 text-[11px] text-red-600 dark:text-red-400">{listError}</div>
+            )}
+            {!listError && listWarning && (
+              <div className="mx-2 mb-1 rounded bg-amber-400/15 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-300">{listWarning}</div>
             )}
             <div ref={listRef} className="flex-1 overflow-y-auto overflow-x-hidden px-1.5 pb-2">
               {notes.length === 0 && listError ? null : notes.length === 0 ? (
@@ -672,6 +692,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
                 value={draft.title}
                 readOnly={draft.readOnly}
                 onChange={(e) => edit({ title: e.target.value })}
+                onBlur={() => void flush()}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();

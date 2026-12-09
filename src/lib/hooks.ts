@@ -47,6 +47,8 @@ export function updateText(u: UpdateInfo): string {
       return `Downloading Pastora ${u.version}…`;
     case "ready":
       return `Pastora ${u.version} is ready.`;
+    case "savingNotes":
+      return `Saving open notes before installing Pastora ${u.version}…`;
     case "installing":
       return `Installing Pastora ${u.version}…`;
     case "failed":

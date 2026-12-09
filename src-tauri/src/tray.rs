@@ -122,12 +122,13 @@ fn refresh_now(app: &AppHandle) {
             let text = match u.stage {
                 Stage::Ready => format!("Restart to Update to Pastora {}", u.version),
                 Stage::Downloading => format!("Downloading Pastora {}…", u.version),
+                Stage::SavingNotes => "Saving Open Notes Before Updating…".to_string(),
                 Stage::Installing => format!("Installing Pastora {}…", u.version),
                 Stage::Failed => format!("Download Pastora {}…", u.version),
                 Stage::Available => format!("Update to Pastora {}…", u.version),
             };
             let _ = t.update.set_text(text);
-            let _ = t.update.set_enabled(!matches!(u.stage, Stage::Downloading | Stage::Installing));
+            let _ = t.update.set_enabled(!matches!(u.stage, Stage::Downloading | Stage::SavingNotes | Stage::Installing));
         }
         // Both optional items sit at the top of the menu: update first, then accessibility.
         if t.shown_access != need_access {

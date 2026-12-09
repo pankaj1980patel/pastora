@@ -74,6 +74,8 @@ fn path_of(dir: &Path, name: &str) -> Res<PathBuf> {
 ///
 /// `unchanged_since`: the modified time the caller checked. It is checked again just before the
 /// rename, so a change made meanwhile (sync, another app) gives `CONFLICT` instead of being lost.
+/// This is best effort: a write landing between that last check and the rename itself (a window
+/// of microseconds) is still replaced. Ordinary file systems offer no compare-and-swap rename.
 fn write_atomic(path: &Path, data: &[u8], unchanged_since: Option<i64>) -> Res<()> {
     use std::io::Write;
     let target = match fs::symlink_metadata(path) {
@@ -147,6 +149,9 @@ fn load_meta(dir: &Path) -> Res<Meta> {
         Ok(b) => serde_json::from_slice(&b).map_err(|_| BAD_META.into()),
     }
 }
+
+const BAD_META_LIST: &str =
+    "The pin list (.pastora.json) in the notes folder can't be read, so pinned notes are shown unpinned. Fix or delete that file.";
 
 const BAD_META: &str =
     "The pin list (.pastora.json) in the notes folder can't be read, so pins weren't changed. Fix or delete that file.";
@@ -229,7 +234,10 @@ fn rename_no_clobber(dir: &Path, old_name: &str, stem: &str) -> Res<String> {
     let old = dir.join(old_name);
     for cand in candidates(stem) {
         let new = dir.join(&cand);
-        if same_file(&old, &new) {
+        // Same file *and* the same name ignoring case: a hard link under another name is a
+        // different note as far as the user can tell, so its name counts as taken. (Renaming
+        // onto a hard link of the same file does nothing and reports success.)
+        if same_file(&old, &new) && cand.to_lowercase() == old_name.to_lowercase() {
             // The name already points at this very file: it is the old name, or differs from it
             // only in case on a case-insensitive disk. A plain rename (or nothing) is safe.
             if cand != old_name {
@@ -369,20 +377,39 @@ fn read_note(dir: &Path, name: &str, pinned: bool) -> Option<Note> {
     })
 }
 
+/// The notes, and a problem worth showing alongside them (the pin list can't be read).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listing {
+    pub notes: Vec<Note>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[cfg(test)]
+pub fn list(dir: &Path, query: &str) -> Res<Vec<Note>> {
+    listing(dir, query).map(|l| l.notes)
+}
+
 /// Pinned notes first (in pinned order), then the rest, newest first.
 ///
 /// A folder that can't be read is an error, not an empty list: an unmounted drive must not look
 /// as if every note was deleted. Only a folder that isn't made yet (it's created with the first
 /// note), inside a folder that is there, counts as empty.
-pub fn list(dir: &Path, query: &str) -> Res<Vec<Note>> {
+pub fn listing(dir: &Path, query: &str) -> Res<Listing> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.parent().is_some_and(|p| p.is_dir()) => {
-            return Ok(vec![])
+            return Ok(Listing { notes: vec![], warning: None })
         }
         Err(e) => return Err(format!("Couldn't open the notes folder {}: {e}", dir.display())),
     };
-    let meta = load_meta(dir).unwrap_or_default();
+    // A damaged pin list shows the notes unpinned, with a warning (and pins aren't changed).
+    let (meta, warning) = match load_meta(dir) {
+        Ok(m) => (m, None),
+        Err(_) => (Meta::default(), Some(BAD_META_LIST.to_string())),
+    };
+    let rank: HashMap<&str, usize> = meta.pinned.iter().enumerate().map(|(i, p)| (p.as_str(), i)).rev().collect();
     let q = query.trim().to_lowercase();
     let mut seen = HashSet::new();
     let mut notes: Vec<Note> = entries
@@ -393,16 +420,16 @@ pub fn list(dir: &Path, query: &str) -> Res<Vec<Note>> {
             seen.insert(dir.join(n));
         })
         .filter_map(|n| {
-            let pinned = meta.pinned.contains(&n);
+            let pinned = rank.contains_key(n.as_str());
             read_note(dir, &n, pinned)
         })
         .filter(|n| q.is_empty() || n.title.to_lowercase().contains(&q) || n.body.to_lowercase().contains(&q))
         .collect();
     // Keep only this folder's files that are still there (not those of earlier folders).
     cache().lock().unwrap_or_else(|e| e.into_inner()).retain(|p, _| seen.contains(p));
-    let rank = |n: &Note| meta.pinned.iter().position(|p| p == &n.name).unwrap_or(usize::MAX);
+    let rank = |n: &Note| rank.get(n.name.as_str()).copied().unwrap_or(usize::MAX);
     notes.sort_by(|a, b| rank(a).cmp(&rank(b)).then(b.modified_at.cmp(&a.modified_at)).then(a.name.cmp(&b.name)));
-    Ok(notes)
+    Ok(Listing { notes, warning })
 }
 
 pub fn read(dir: &Path, name: &str) -> Res<Note> {
@@ -573,7 +600,24 @@ pub fn delete(dir: &Path, name: &str) -> Res<()> {
     Ok(())
 }
 
+/// Pins the note if it isn't pinned, otherwise unpins it, judged by the pin list on disk (not a
+/// list on screen, which a save may have just made outdated). Returns whether it's now pinned.
+pub fn toggle_pinned(dir: &Path, name: &str) -> Res<bool> {
+    let _guard = write_lock();
+    check_name(name)?;
+    let mut m = load_meta(dir)?;
+    let pinned = !m.pinned.iter().any(|p| p == name);
+    m.pinned.retain(|p| p != name);
+    if pinned {
+        ensure_dir(dir)?;
+        m.pinned.push(name.to_string());
+    }
+    save_meta(dir, &m)?;
+    Ok(pinned)
+}
+
 /// Pins or unpins a note. Pins of files that are briefly missing (e.g. mid-sync) are kept.
+#[cfg(test)]
 pub fn set_pinned(dir: &Path, name: &str, pinned: bool) -> Res<()> {
     let _guard = write_lock();
     check_name(name)?;
@@ -972,6 +1016,45 @@ mod tests {
         fs::write(d.join("B.txt"), "one\r\ntwo\nthree").unwrap();
         update(&d, "B.txt", None, "x\ny", None).unwrap();
         assert_eq!(fs::read_to_string(d.join("B.txt")).unwrap(), "x\r\ny");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn hard_linked_name_counts_as_taken() {
+        let d = temp_dir();
+        let a = create(&d, "Groceries", "milk").unwrap().name;
+        fs::hard_link(d.join(&a), d.join("Other.txt")).unwrap();
+        // Renaming Other to "Groceries" must not "succeed" while leaving Other.txt in place.
+        let r = update(&d, "Other.txt", Some("Groceries"), "milk", None).unwrap();
+        assert_eq!(r.name, "Groceries 2.txt");
+        assert!(!d.join("Other.txt").exists());
+        assert!(d.join("Groceries.txt").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn toggle_pin_follows_the_pin_list_on_disk() {
+        let d = temp_dir();
+        let a = create(&d, "A", "x").unwrap().name;
+        assert!(toggle_pinned(&d, &a).unwrap());
+        assert!(read(&d, &a).unwrap().pinned);
+        assert!(!toggle_pinned(&d, &a).unwrap());
+        assert!(!read(&d, &a).unwrap().pinned);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn damaged_pin_list_warns_instead_of_hiding_pins_silently() {
+        let d = temp_dir();
+        let a = create(&d, "A", "x").unwrap().name;
+        assert!(listing(&d, "").unwrap().warning.is_none());
+        fs::write(d.join(META), b"{ not json").unwrap();
+        let l = listing(&d, "").unwrap();
+        assert_eq!(l.notes.len(), 1);
+        assert!(l.warning.is_some());
+        // And the damaged file isn't overwritten by a pin change.
+        assert!(toggle_pinned(&d, &a).is_err());
+        assert_eq!(fs::read(d.join(META)).unwrap(), b"{ not json");
         fs::remove_dir_all(d).unwrap();
     }
 }

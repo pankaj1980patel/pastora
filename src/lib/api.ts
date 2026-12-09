@@ -144,7 +144,7 @@ export interface Settings {
   autoDownloadUpdates: boolean;
 }
 
-export type UpdateStage = "available" | "downloading" | "ready" | "installing" | "failed";
+export type UpdateStage = "available" | "downloading" | "ready" | "savingNotes" | "installing" | "failed";
 
 export interface UpdateInfo {
   version: string;
@@ -193,14 +193,16 @@ export const api = {
   deletePin: (id: number) => invoke<void>("delete_pin", { id }),
   reorderPins: (ids: number[]) => invoke<void>("reorder_pins", { ids }),
 
-  listNotes: (query: string) => invoke<Note[]>("list_notes", { query }),
+  /** `warning`: shown above the list (e.g. the pin list can't be read, so nothing shows pinned). */
+  listNotes: (query: string) => invoke<{ notes: Note[]; warning?: string }>("list_notes", { query }),
   useNote: (name: string, paste: boolean) => invoke<void>("use_note", { name, paste }),
   addNote: (title: string, body: string) => invoke<NoteSaved>("add_note", { title, body }),
   /** `title` only when the user changed it (renames the file). Use `saveNote` (lib/notes.ts) to also handle conflicts. */
   updateNote: (name: string, title: string | null, body: string, expectedModified: number | null) =>
     invoke<NoteSaved>("update_note", { name, title, body, expectedModified }),
   deleteNote: (name: string) => invoke<void>("delete_note", { name }),
-  setNotePinned: (name: string, pinned: boolean) => invoke<void>("set_note_pinned", { name, pinned }),
+  /** Pins or unpins by the pin list on disk. Resolves to whether the note is now pinned. */
+  toggleNotePinned: (name: string) => invoke<boolean>("toggle_note_pinned", { name }),
   notesFolder: () => invoke<string>("notes_folder"),
   openNotesFolder: () => invoke<void>("open_notes_folder"),
   chooseNotesFolder: () => invoke<boolean>("choose_notes_folder"),

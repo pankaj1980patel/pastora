@@ -43,6 +43,8 @@ pub enum Stage {
     Downloading,
     /// Downloaded and verified: "Restart to update" installs it.
     Ready,
+    /// Waiting for open notes to save before the restart (or for the user's answer about them).
+    SavingNotes,
     Installing,
     /// Couldn't download or install here: offer the manual download.
     Failed,
@@ -243,10 +245,22 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
         }
     };
     // Save open notes first: the restart (or, on Windows, the installer) can't wait for them.
+    if crate::quit::has_unsaved() {
+        set_stage(app, Stage::SavingNotes, None);
+    }
     let app3 = app.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || crate::quit::wait_for_saves(&app3)).await;
-    if let Err(why) = saved.unwrap_or(Err("open notes couldn't be saved first.")) {
-        return Err(format!("The update wasn't installed: {why}"));
+    match saved.unwrap_or(Err(crate::quit::NotNow::NotSaved)) {
+        Ok(()) => {}
+        Err(not_now) => {
+            // Still downloaded: "Restart to update" stays on offer.
+            set_stage(app, Stage::Ready, None);
+            // "Keep Editing" isn't a failure: the update just waits until the user is ready.
+            if not_now == crate::quit::NotNow::Cancelled {
+                return Ok(());
+            }
+            return Err(format!("The update wasn't installed: {}", not_now.why()));
+        }
     }
     set_stage(app, Stage::Installing, None);
     let app2 = app.clone();

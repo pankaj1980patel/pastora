@@ -92,12 +92,37 @@ fn save_open_notes(app: &AppHandle) -> Option<Receiver<bool>> {
     Some(rx)
 }
 
+/// Why a restart didn't go ahead.
+#[derive(Debug, PartialEq)]
+pub enum NotNow {
+    /// The user chose "Keep Editing": nothing failed.
+    Cancelled,
+    /// A quit is already waiting for the editors.
+    Busy,
+    /// The editors didn't answer in time.
+    NotSaved,
+}
+
+impl NotNow {
+    pub fn why(&self) -> &'static str {
+        match self {
+            NotNow::Cancelled => "you chose to keep editing.",
+            NotNow::Busy => "Pastora is already asking about quitting. Answer that first, then try again.",
+            NotNow::NotSaved => "open notes couldn't be saved first. Try again when they're saved.",
+        }
+    }
+}
+
+/// Whether any note editor has unsaved edits (a restart will wait for them).
+pub fn has_unsaved() -> bool {
+    !lock(&DIRTY).is_empty()
+}
+
 /// Before a restart: saves open note edits, waiting at most a little while, so an editor that
 /// never answers can't hold up an update or reset for good. Err: don't restart, and why.
-pub fn wait_for_saves(app: &AppHandle) -> Result<(), &'static str> {
-    const NOT_SAVED: &str = "open notes couldn't be saved first. Try again when they're saved.";
+pub fn wait_for_saves(app: &AppHandle) -> Result<(), NotNow> {
     let Some(rx) = save_open_notes(app) else {
-        return Err("Pastora is already asking about quitting. Answer that first, then try again.");
+        return Err(NotNow::Busy);
     };
     // Time out only while no window is asking the user: their answer may take a while.
     let mut deadline = Instant::now() + RESTART_WAIT;
@@ -112,14 +137,14 @@ pub fn wait_for_saves(app: &AppHandle) -> Result<(), &'static str> {
     };
     match answer {
         Some(true) => Ok(()),
-        Some(false) => Err(NOT_SAVED),
+        Some(false) => Err(NotNow::Cancelled),
         None => {
             // Stop waiting, so a later quit isn't taken for "asked again while waiting".
             let mut waiting = lock(&WAITING);
             if matches!(*waiting, Some((_, Then::Tell(_)))) {
                 *waiting = None;
             }
-            Err(NOT_SAVED)
+            Err(NotNow::NotSaved)
         }
     }
 }

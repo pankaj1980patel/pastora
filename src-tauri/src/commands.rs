@@ -1,7 +1,7 @@
 //! Tauri commands called by the UI.
 use crate::db::now_ms;
 use crate::history::{self, Clip};
-use crate::notes::{self, Note, Saved};
+use crate::notes::{self, Saved};
 use crate::pins::{self, Pin};
 use crate::settings::{self, Settings};
 use crate::state::{emit, state, toast};
@@ -199,8 +199,8 @@ pub fn notes_dir(app: &AppHandle) -> std::path::PathBuf {
 }
 
 #[tauri::command(async)]
-pub fn list_notes(app: AppHandle, query: String) -> Res<Vec<Note>> {
-    notes::list(&notes_dir(&app), &query)
+pub fn list_notes(app: AppHandle, query: String) -> Res<notes::Listing> {
+    notes::listing(&notes_dir(&app), &query)
 }
 
 /// Puts a note's text on the clipboard. `paste` also presses Cmd+V in the previous app.
@@ -248,10 +248,11 @@ pub fn delete_note(app: AppHandle, name: String) -> Res<()> {
 }
 
 #[tauri::command(async)]
-pub fn set_note_pinned(app: AppHandle, name: String, pinned: bool) -> Res<()> {
-    notes::set_pinned(&notes_dir(&app), &name, pinned)?;
+/// Pins or unpins a note, by the pin list on disk. Returns whether it's now pinned.
+pub fn toggle_note_pinned(app: AppHandle, name: String) -> Res<bool> {
+    let pinned = notes::toggle_pinned(&notes_dir(&app), &name)?;
     emit(&app, "notes-changed");
-    Ok(())
+    Ok(pinned)
 }
 
 #[tauri::command]
@@ -820,8 +821,11 @@ pub fn import_data(app: AppHandle, path: String) -> Res<usize> {
 #[tauri::command(async)]
 pub fn reset_all(app: AppHandle) -> Res<()> {
     // Notes aren't erased, but edits not yet saved would be lost in the restart.
-    if let Err(why) = crate::quit::wait_for_saves(&app) {
-        return Err(format!("Pastora wasn't reset: {why}"));
+    match crate::quit::wait_for_saves(&app) {
+        Ok(()) => {}
+        // "Keep Editing": nothing went wrong, so no error to show.
+        Err(crate::quit::NotNow::Cancelled) => return Ok(()),
+        Err(why) => return Err(format!("Pastora wasn't reset: {}", why.why())),
     }
     let st = state(&app);
     // Notes are the user's files and aren't erased: keep pointing at their folder.
