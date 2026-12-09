@@ -817,8 +817,12 @@ pub fn import_data(app: AppHandle, path: String) -> Res<usize> {
 }
 
 /// Erases all data (history, pins, Secure Clips, settings) and restarts.
-#[tauri::command]
-pub fn reset_all(app: AppHandle) {
+#[tauri::command(async)]
+pub fn reset_all(app: AppHandle) -> Res<()> {
+    // Notes aren't erased, but edits not yet saved would be lost in the restart.
+    if !crate::quit::save_open_notes(&app).recv().unwrap_or(false) {
+        return Err("Pastora wasn't reset, so your unsaved notes aren't lost. Try again when they're saved.".into());
+    }
     let st = state(&app);
     actions::lock_vault(&app);
     {

@@ -20,8 +20,35 @@ use state::AppState;
 use tauri::{Manager, RunEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
+/// macOS: the standard app menu, with a Quit (⌘Q) that saves open notes before quitting.
+/// Windows and Linux get no menu: Tauri would put it as a menu bar on every window.
+#[cfg(target_os = "macos")]
+fn with_app_menu(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
+        .menu(|app| {
+            let menu = tauri::menu::Menu::default(app)?;
+            if let Some(tauri::menu::MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
+                if let Some(standard_quit) = first.items()?.pop() {
+                    first.remove(&standard_quit)?;
+                }
+                first.append(&tauri::menu::MenuItem::with_id(app, quit::MENU_ID, "Quit Pastora", true, Some("CmdOrCtrl+Q"))?)?;
+            }
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            if event.id() == quit::MENU_ID {
+                app.exit(0);
+            }
+        })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn with_app_menu(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    with_app_menu(tauri::Builder::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             window::show_popup(app, None);
         }))
@@ -47,8 +74,7 @@ pub fn run() {
             window::apply_window_settings(&handle);
             tray::create(&handle)?;
             match shortcuts::apply(&handle, &settings.shortcuts) {
-                Ok(failed) if !failed.is_empty() => shortcuts::warn_taken(&handle, failed),
-                Ok(_) => {}
+                Ok(failed) => shortcuts::warn_taken(&handle, failed),
                 Err(e) => log::warn!("shortcuts: {e}"),
             }
             // Keep the login item in sync with the saved setting. Re-enabling on every launch
@@ -68,23 +94,6 @@ pub fn run() {
                 window::show_popup(&handle, None);
             }
             Ok(())
-        })
-        // The standard app menu, with a Quit (⌘Q) that saves open notes before quitting.
-        .menu(|app| {
-            let menu = tauri::menu::Menu::default(app)?;
-            #[cfg(target_os = "macos")]
-            if let Some(tauri::menu::MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
-                if let Some(standard_quit) = first.items()?.pop() {
-                    first.remove(&standard_quit)?;
-                }
-                first.append(&tauri::menu::MenuItem::with_id(app, quit::MENU_ID, "Quit Pastora", true, Some("CmdOrCtrl+Q"))?)?;
-            }
-            Ok(menu)
-        })
-        .on_menu_event(|app, event| {
-            if event.id() == quit::MENU_ID {
-                app.exit(0);
-            }
         })
         .on_window_event(window::on_window_event)
         .invoke_handler(tauri::generate_handler![

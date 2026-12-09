@@ -14,6 +14,9 @@ const EXT: &str = ".txt";
 const META: &str = ".pastora.json";
 /// Larger files are skipped: notes are short text, not documents.
 const MAX_BYTES: u64 = 1024 * 1024;
+/// Saving more would make the note disappear from the list (see `MAX_BYTES`).
+pub const TOO_LARGE: &str =
+    "Notes can be up to 1 MB, and this one is larger. Shorten it, or keep long text in a document.";
 const MAX_TITLE: usize = 100;
 /// File names are limited to 255 bytes; leave room for " 9999.txt". Non-English titles take
 /// 2–4 bytes a character, so characters alone aren't a safe limit.
@@ -77,17 +80,28 @@ fn write_atomic(path: &Path, data: &[u8], unchanged_since: Option<i64>) -> Res<(
         Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path).map_err(io)?,
         _ => path.to_path_buf(),
     };
-    let file = target.file_name().and_then(|n| n.to_str()).ok_or("Invalid path")?;
-    let tmp = target.with_file_name(format!(".{file}.tmp"));
-    let _ = fs::remove_file(&tmp);
+    // A short, fixed-length name: a note's own name may already be near the 255-byte limit.
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let tmp = target.with_file_name(format!(".pastora-{}.tmp", &id[..12]));
     let write = || -> std::io::Result<()> {
+        // A read-only note (its permissions, not a Finder lock) is still saved, as before, and
+        // stays read-only: the copy is made writable for the write, then given them back.
+        let mut keep = None;
         if target.exists() {
             fs::copy(&target, &tmp)?;
+            let perms = fs::metadata(&tmp)?.permissions();
+            if perms.readonly() {
+                fs::set_permissions(&tmp, writable(&perms))?;
+                keep = Some(perms);
+            }
         }
         let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
         drop(f);
+        if let Some(perms) = keep {
+            fs::set_permissions(&tmp, perms)?;
+        }
         if let Some(t) = unchanged_since {
             if fs::metadata(&target).map(|m| modified_ms(&m)).ok() != Some(t) {
                 return Err(std::io::Error::other(CONFLICT));
@@ -99,6 +113,22 @@ fn write_atomic(path: &Path, data: &[u8], unchanged_since: Option<i64>) -> Res<(
         let _ = fs::remove_file(&tmp);
         io(e)
     })
+}
+
+/// `perms` with write access for the owner only (not for everyone).
+fn writable(perms: &fs::Permissions) -> fs::Permissions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::Permissions::from_mode(perms.mode() | 0o200)
+    }
+    #[cfg(not(unix))]
+    {
+        let mut p = perms.clone();
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        p
+    }
 }
 
 /// Changes to notes and pins run one at a time, so two windows saving at once (the popup and the
@@ -421,6 +451,9 @@ fn forget_stale_pin(dir: &Path, name: &str) {
 pub fn create(dir: &Path, title: &str, body: &str) -> Res<Saved> {
     use std::io::Write;
     let _guard = write_lock();
+    if body.len() as u64 > MAX_BYTES {
+        return Err(TOO_LARGE.into());
+    }
     ensure_dir(dir)?;
     let stem = clean_title(title, body);
     for cand in candidates(&stem) {
@@ -471,6 +504,9 @@ pub fn update(dir: &Path, name: &str, title: Option<&str>, body: &str, expected_
     } else {
         body.to_string()
     };
+    if text.len() as u64 > MAX_BYTES {
+        return Err(TOO_LARGE.into());
+    }
     write_atomic(&path, text.as_bytes(), Some(modified_ms(&meta)))?;
 
     let stem = title.map(|t| clean_title(t, body));
@@ -488,7 +524,7 @@ pub fn update(dir: &Path, name: &str, title: Option<&str>, body: &str, expected_
         // Carry the pin over (and drop a stale pin for the new name).
         {
             let was_pinned = m.pinned.iter().any(|p| p == name);
-            let stale = m.pinned.iter().any(|p| *p == new_name);
+            let stale = m.pinned.contains(&new_name);
             if was_pinned || stale {
                 m.pinned.retain(|p| *p != new_name);
                 for p in m.pinned.iter_mut().filter(|p| *p == name) {
@@ -885,7 +921,43 @@ mod tests {
         fs::write(&p, "from sync").unwrap(); // lands after the check, before the rename
         assert_eq!(write_atomic(&p, b"mine", Some(checked)).unwrap_err(), CONFLICT);
         assert_eq!(fs::read_to_string(&p).unwrap(), "from sync");
-        assert!(!d.join(".A.txt.tmp").exists());
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "temp file left behind");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_notes_are_saved_and_stay_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp_dir();
+        create(&d, "A", "old").unwrap();
+        let p = d.join("A.txt");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o444)).unwrap();
+        update(&d, "A.txt", None, "new", None).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "new");
+        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o444);
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn names_at_the_length_limit_can_be_saved() {
+        let d = temp_dir();
+        let name = format!("{}.txt", "n".repeat(251)); // 255 bytes, e.g. made in Finder
+        fs::write(d.join(&name), "old").unwrap();
+        update(&d, &name, None, "new", None).unwrap();
+        assert_eq!(fs::read_to_string(d.join(&name)).unwrap(), "new");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn notes_over_the_size_limit_are_refused() {
+        let d = temp_dir();
+        let big = "x".repeat(MAX_BYTES as usize + 1);
+        assert_eq!(create(&d, "Big", &big).unwrap_err(), TOO_LARGE);
+        create(&d, "A", "small").unwrap();
+        assert_eq!(update(&d, "A.txt", None, &big, None).unwrap_err(), TOO_LARGE);
+        assert_eq!(fs::read_to_string(d.join("A.txt")).unwrap(), "small");
         fs::remove_dir_all(d).unwrap();
     }
 }

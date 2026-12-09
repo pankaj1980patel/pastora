@@ -72,9 +72,20 @@ pub fn apply(app: &AppHandle, sc: &Shortcuts) -> Result<Vec<String>, String> {
 }
 
 /// At startup: tells the user that shortcuts another app already uses won't work, instead of
-/// them silently doing nothing.
-pub fn warn_taken(app: &AppHandle, failed: Vec<String>) {
+/// them silently doing nothing. Once answered, the same set isn't warned about again; a new
+/// taken shortcut warns again.
+pub fn warn_taken(app: &AppHandle, mut failed: Vec<String>) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    failed.sort();
+    let record = state(app).data_dir.join("warned-taken-shortcuts.json");
+    if failed.is_empty() {
+        let _ = std::fs::remove_file(&record);
+        return;
+    }
+    let warned: Vec<String> = std::fs::read(&record).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if warned == failed {
+        return;
+    }
     let keys = failed.iter().map(|k| format!("“{k}”")).collect::<Vec<_>>().join(", ");
     let (what, it) = if failed.len() == 1 { ("shortcut", "it") } else { ("shortcuts", "them") };
     let text = format!(
@@ -91,6 +102,9 @@ pub fn warn_taken(app: &AppHandle, failed: Vec<String>) {
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCancelCustom("Open Settings".into(), "Not Now".into()))
             .show(move |open| {
+                if let Ok(b) = serde_json::to_vec(&failed) {
+                    let _ = std::fs::write(&record, b);
+                }
                 if open {
                     window::open_settings(&opener, Some("shortcuts"));
                 }

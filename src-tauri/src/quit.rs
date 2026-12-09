@@ -6,8 +6,12 @@
 //! (`app-will-quit`), and each answers with `quit_continue` (saved, or the user chose to lose the
 //! edits) or `quit_cancel` (keep editing). Asking to quit again while waiting quits at once, so a
 //! window that never answers can't keep the app running.
+//!
+//! A restart (update, reset) can't be held once asked for, so it calls `save_open_notes` first
+//! and waits for the same answers.
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, ExitRequestApi, Window};
 
@@ -16,8 +20,15 @@ pub const MENU_ID: &str = "app-quit";
 
 /// Windows (labels) whose note editor has unsaved edits.
 static DIRTY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-/// While a quit waits: the windows that haven't answered yet.
-static WAITING: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
+/// What to do once every window has answered.
+enum Then {
+    Quit,
+    /// Tell the caller of `save_open_notes`: true to go ahead, false if called off.
+    Tell(Sender<bool>),
+}
+
+/// While a quit waits: the windows that haven't answered yet, and what follows.
+static WAITING: Mutex<Option<(BTreeSet<String>, Then)>> = Mutex::new(None);
 /// Set once the quit may go ahead.
 static GO: AtomicBool = AtomicBool::new(false);
 
@@ -36,21 +47,46 @@ pub fn on_exit_requested(app: &AppHandle, api: &ExitRequestApi) {
         return; // nothing unsaved, or asked again while waiting: quit now
     }
     api.prevent_exit();
-    *waiting = Some(dirty);
+    *waiting = Some((dirty, Then::Quit));
     drop(waiting);
-    let _ = app.emit("app-will-quit", ());
+    let _ = app.emit("app-will-quit", "quit");
+}
+
+/// Before a restart: saves open note edits. The receiver says whether to go ahead (false: the
+/// user chose to keep editing, or another quit is already waiting).
+pub fn save_open_notes(app: &AppHandle) -> Receiver<bool> {
+    let (tx, rx) = channel();
+    let dirty = lock(&DIRTY).clone();
+    let mut waiting = lock(&WAITING);
+    if dirty.is_empty() {
+        let _ = tx.send(true);
+    } else if waiting.is_some() {
+        let _ = tx.send(false);
+    } else {
+        *waiting = Some((dirty, Then::Tell(tx)));
+        drop(waiting);
+        let _ = app.emit("app-will-quit", "restart");
+    }
+    rx
 }
 
 /// A window no longer holds up a waiting quit; the quit goes ahead once no window does.
 fn release(app: &AppHandle, label: &str) {
     let mut waiting = lock(&WAITING);
-    let Some(w) = waiting.as_mut() else { return };
+    let Some((w, _)) = waiting.as_mut() else { return };
     w.remove(label);
     if w.is_empty() {
-        *waiting = None;
+        let then = waiting.take().map(|(_, t)| t);
         drop(waiting);
-        GO.store(true, Ordering::SeqCst);
-        app.exit(0);
+        match then {
+            Some(Then::Tell(tx)) => {
+                let _ = tx.send(true);
+            }
+            _ => {
+                GO.store(true, Ordering::SeqCst);
+                app.exit(0);
+            }
+        }
     }
 }
 
@@ -78,7 +114,9 @@ pub fn quit_continue(app: AppHandle, window: Window) {
 /// The user wants to keep editing: the quit is called off.
 #[tauri::command]
 pub fn quit_cancel() {
-    *lock(&WAITING) = None;
+    if let Some((_, Then::Tell(tx))) = lock(&WAITING).take() {
+        let _ = tx.send(false);
+    }
 }
 
 /// A closed window has nothing left to save, and no longer holds up a quit.

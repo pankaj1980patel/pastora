@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -28,6 +29,34 @@ const fromNote = (n: Note): NoteDraft => ({
  * full…). The tab can't refuse to close, so they're kept here and come back when it reopens.
  */
 let unsavedFromPopup: { draft: NoteDraft; error: string } | null = null;
+/** Popup Notes tabs currently open (they answer quits themselves). */
+let openPopupViews = 0;
+
+/** Quitting (or restarting for an update or reset) while edits couldn't be saved: lose them? */
+async function askToLoseEdits(error: string, why: "quit" | "restart"): Promise<boolean> {
+  const verb = why === "restart" ? "Restart" : "Quit";
+  return ask(`Your changes couldn't be saved (${error}). ${verb} and lose them?`, {
+    title: "Changes not saved",
+    kind: "warning",
+    okLabel: `${verb} Without Saving`,
+    cancelLabel: "Keep Editing",
+  });
+}
+
+// The popup's Notes tab is closed but kept edits it couldn't save: the app still waits for them
+// on quit, so try once more, and ask before losing them.
+void listen<"quit" | "restart">("app-will-quit", async (e) => {
+  const kept = unsavedFromPopup;
+  if (!kept || openPopupViews > 0) return;
+  try {
+    await saveNote(kept.draft);
+    if (unsavedFromPopup === kept) unsavedFromPopup = null;
+    await api.notesDirty(false); // also lets the quit go ahead
+  } catch (err) {
+    const discard = await askToLoseEdits(errorText(err), e.payload);
+    void (discard ? api.quitContinue() : api.quitCancel());
+  }
+});
 
 /** What the popup's Notes tab passes in: its search box and its key routing. */
 export interface PopupHost {
@@ -238,26 +267,24 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
   useEffect(() => {
     void api.notesDirty(dirty).catch(() => {});
   }, [dirty]);
-  useEffect(() => () => void api.notesDirty(false).catch(() => {}), []);
   // Always answer, even with nothing to save (an autosave may have just finished): the quit waits.
-  useEvent("app-will-quit", async () => {
+  useEvent<"quit" | "restart">("app-will-quit", async (why) => {
     if (await flush()) return void api.quitContinue();
-    const discard = await ask(`Your changes couldn't be saved (${lastError.current}). Quit and lose them?`, {
-      title: "Changes not saved",
-      kind: "warning",
-      okLabel: "Quit Without Saving",
-      cancelLabel: "Keep Editing",
-    });
+    const discard = await askToLoseEdits(lastError.current, why);
     void (discard ? api.quitContinue() : api.quitCancel());
   });
 
   // Popup: save when leaving the Notes tab (once, on unmount: not on every search keystroke).
-  // If that fails, keep the edits for when the tab opens again.
+  // If that fails, keep the edits for when the tab opens again, and keep telling the app they're
+  // unsaved, so quitting still asks. (A closed Notes window is forgotten by the app itself.)
   useEffect(() => {
     if (!inPopup) return;
+    openPopupViews++;
     return () => {
+      openPopupViews--;
       void flush().then((ok) => {
-        if (!ok && draftRef.current) unsavedFromPopup = { draft: draftRef.current, error: lastError.current };
+        if (ok) void api.notesDirty(false).catch(() => {});
+        else if (draftRef.current) unsavedFromPopup = { draft: draftRef.current, error: lastError.current };
       });
     };
   }, []);

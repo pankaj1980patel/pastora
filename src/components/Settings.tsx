@@ -769,7 +769,7 @@ function Data() {
             variant="danger"
             onClick={async () => {
               if (await ask("Erase everything Pastora has stored, including Secure Clips? This can't be undone.", { title: "Reset Pastora", kind: "warning" }))
-                api.resetAll();
+                api.resetAll().catch((e) => message(errorText(e), { title: "Reset Pastora", kind: "warning" }));
             }}
           >
             Reset…
