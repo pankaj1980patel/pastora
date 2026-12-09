@@ -98,7 +98,8 @@ export function Popup({ settings }: { settings: Settings }) {
         return;
       }
       // In the Notes editor's title field, Tab moves to the note text (the browser's own Tab).
-      const inEditorField = inTextarea || (document.activeElement?.tagName === "INPUT" && document.activeElement !== search.current);
+      const inEditorField =
+        inTextarea || (tab === "notes" && document.activeElement?.tagName === "INPUT" && document.activeElement !== search.current);
       if (e.key === "Tab" && !inEditorField) {
         e.preventDefault();
         const i = TABS.findIndex((t) => t.id === tab);

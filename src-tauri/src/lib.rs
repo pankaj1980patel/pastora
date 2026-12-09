@@ -167,6 +167,7 @@ pub fn run() {
             quit::notes_dirty,
             quit::quit_continue,
             quit::quit_cancel,
+            quit::quit_asking,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Pastora")

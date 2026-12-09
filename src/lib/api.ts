@@ -176,6 +176,8 @@ export const api = {
   /** Answer to "app-will-quit": edits saved (or given up), or keep editing. */
   quitContinue: () => invoke<void>("quit_continue"),
   quitCancel: () => invoke<void>("quit_cancel"),
+  /** The "lose your edits?" question is (or is no longer) showing: a quit or restart waits for it. */
+  quitAsking: (asking: boolean) => invoke<void>("quit_asking", { asking }),
   deleteClip: (id: number) => invoke<void>("delete_clip", { id }),
   clearHistory: () => invoke<void>("clear_history"),
   useItem: (source: "history" | "pin", id: number, paste: boolean, plain?: string) =>

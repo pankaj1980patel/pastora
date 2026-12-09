@@ -37,12 +37,17 @@ let closingSave: Promise<boolean> | null = null;
 /** Quitting (or restarting for an update or reset) while edits couldn't be saved: lose them? */
 async function askToLoseEdits(error: string, why: "quit" | "restart"): Promise<boolean> {
   const verb = why === "restart" ? "Restart" : "Quit";
-  return ask(`Your changes couldn't be saved (${error}). ${verb} and lose them?`, {
-    title: "Changes not saved",
-    kind: "warning",
-    okLabel: `${verb} Without Saving`,
-    cancelLabel: "Keep Editing",
-  });
+  await api.quitAsking(true).catch(() => {});
+  try {
+    return await ask(`Your changes couldn't be saved (${error}). ${verb} and lose them?`, {
+      title: "Changes not saved",
+      kind: "warning",
+      okLabel: `${verb} Without Saving`,
+      cancelLabel: "Keep Editing",
+    });
+  } finally {
+    void api.quitAsking(false).catch(() => {});
+  }
 }
 
 // The popup's Notes tab is closed but kept edits it couldn't save: the app still waits for them
@@ -398,7 +403,11 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
     if (await openNote(n)) await use(true);
   };
 
-  const openInWindow = () => void flush().then(() => api.openNotesWindow(draftRef.current?.name ?? undefined).catch(fail));
+  // Not if the save failed: the window would show the older text from the file.
+  const openInWindow = () =>
+    void flush().then((ok) => {
+      if (ok) api.openNotesWindow(draftRef.current?.name ?? undefined).catch(fail);
+    });
 
   const step = (delta: number) => {
     if (!notes.length) return;

@@ -4,8 +4,9 @@
 //! still be unsaved. Each editor reports whether it has unsaved edits (`notes_dirty`). When the
 //! app is asked to quit while some do, the quit waits: the editors are told to save
 //! (`app-will-quit`), and each answers with `quit_continue` (saved, or the user chose to lose the
-//! edits) or `quit_cancel` (keep editing). Asking to quit again while waiting quits at once, so a
-//! window that never answers can't keep the app running.
+//! edits) or `quit_cancel` (keep editing). Asking to quit again while waiting is ignored while a
+//! window asks "lose your edits?" and for a few seconds after (people double-press ⌘Q); after
+//! that it quits at once, so a window that never answers can't keep the app running.
 //!
 //! A restart (update, reset) can't be held once asked for, so it calls `save_open_notes` first
 //! and waits for the same answers.
@@ -13,6 +14,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, ExitRequestApi, Window};
 
 /// Menu id of the app menu's Quit item (⌘Q), which goes through `app.exit` so it can be held.
@@ -29,6 +31,15 @@ enum Then {
 
 /// While a quit waits: the windows that haven't answered yet, and what follows.
 static WAITING: Mutex<Option<(BTreeSet<String>, Then)>> = Mutex::new(None);
+/// When the current wait started.
+static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+/// Windows showing the "lose your edits?" question: a waiting quit or restart waits for it.
+static ASKING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// A repeated quit request within this time of the first is a double-press, not "quit anyway".
+const REPEAT_GRACE: Duration = Duration::from_secs(5);
+/// How long an update or reset waits for open notes to save (longer while a window asks).
+const RESTART_WAIT: Duration = Duration::from_secs(15);
+
 /// Set once the quit may go ahead.
 static GO: AtomicBool = AtomicBool::new(false);
 
@@ -43,10 +54,20 @@ pub fn on_exit_requested(app: &AppHandle, api: &ExitRequestApi) {
     }
     let dirty = lock(&DIRTY).clone();
     let mut waiting = lock(&WAITING);
-    if dirty.is_empty() || waiting.is_some() {
-        return; // nothing unsaved, or asked again while waiting: quit now
+    if dirty.is_empty() {
+        return;
+    }
+    if waiting.is_some() {
+        // Asked again while waiting. Ignore it while a window asks about the edits or right
+        // after the first request; later, a window must be stuck: quit now.
+        let recent = lock(&SINCE).is_some_and(|t| t.elapsed() < REPEAT_GRACE);
+        if recent || !lock(&ASKING).is_empty() {
+            api.prevent_exit();
+        }
+        return;
     }
     api.prevent_exit();
+    *lock(&SINCE) = Some(Instant::now());
     *waiting = Some((dirty, Then::Quit));
     drop(waiting);
     let _ = app.emit("app-will-quit", "quit");
@@ -63,6 +84,7 @@ fn save_open_notes(app: &AppHandle) -> Option<Receiver<bool>> {
     } else if waiting.is_some() {
         return None;
     } else {
+        *lock(&SINCE) = Some(Instant::now());
         *waiting = Some((dirty, Then::Tell(tx)));
         drop(waiting);
         let _ = app.emit("app-will-quit", "restart");
@@ -77,10 +99,21 @@ pub fn wait_for_saves(app: &AppHandle) -> Result<(), &'static str> {
     let Some(rx) = save_open_notes(app) else {
         return Err("Pastora is already asking about quitting. Answer that first, then try again.");
     };
-    match rx.recv_timeout(std::time::Duration::from_secs(15)) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(NOT_SAVED),
-        Err(_) => {
+    // Time out only while no window is asking the user: their answer may take a while.
+    let mut deadline = Instant::now() + RESTART_WAIT;
+    let answer = loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(go) => break Some(go),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+            Err(_) if !lock(&ASKING).is_empty() => deadline = Instant::now() + RESTART_WAIT,
+            Err(_) if Instant::now() >= deadline => break None,
+            Err(_) => {}
+        }
+    };
+    match answer {
+        Some(true) => Ok(()),
+        Some(false) => Err(NOT_SAVED),
+        None => {
             // Stop waiting, so a later quit isn't taken for "asked again while waiting".
             let mut waiting = lock(&WAITING);
             if matches!(*waiting, Some((_, Then::Tell(_)))) {
@@ -140,8 +173,20 @@ pub fn quit_cancel() {
     }
 }
 
+/// The window shows (or no longer shows) the "lose your edits?" question.
+#[tauri::command]
+pub fn quit_asking(window: Window, asking: bool) {
+    let label = window.label().to_string();
+    if asking {
+        lock(&ASKING).insert(label);
+    } else {
+        lock(&ASKING).remove(&label);
+    }
+}
+
 /// A closed window has nothing left to save, and no longer holds up a quit.
 pub fn forget(app: &AppHandle, label: &str) {
     lock(&DIRTY).remove(label);
+    lock(&ASKING).remove(label);
     release(app, label);
 }
