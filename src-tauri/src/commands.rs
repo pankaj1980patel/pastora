@@ -820,8 +820,8 @@ pub fn import_data(app: AppHandle, path: String) -> Res<usize> {
 #[tauri::command(async)]
 pub fn reset_all(app: AppHandle) -> Res<()> {
     // Notes aren't erased, but edits not yet saved would be lost in the restart.
-    if !crate::quit::wait_for_saves(&app) {
-        return Err("Pastora wasn't reset, because open notes couldn't be saved first. Try again when they're saved.".into());
+    if let Err(why) = crate::quit::wait_for_saves(&app) {
+        return Err(format!("Pastora wasn't reset: {why}"));
     }
     let st = state(&app);
     // Notes are the user's files and aren't erased: keep pointing at their folder.

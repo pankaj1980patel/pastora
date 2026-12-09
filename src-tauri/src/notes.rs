@@ -499,7 +499,9 @@ pub fn update(dir: &Path, name: &str, title: Option<&str>, body: &str, expected_
     if std::str::from_utf8(&old).is_err() {
         return Err(NOT_UTF8.into());
     }
-    let text = if old.windows(2).any(|w| w == b"\r\n") && !body.contains('\r') {
+    // Keep Windows line endings if the file used them (judged by its first line break).
+    let crlf = old.iter().position(|&b| b == b'\n').is_some_and(|i| i > 0 && old[i - 1] == b'\r');
+    let text = if crlf && !body.contains('\r') {
         body.replace('\n', "\r\n")
     } else {
         body.to_string()
@@ -958,6 +960,18 @@ mod tests {
         create(&d, "A", "small").unwrap();
         assert_eq!(update(&d, "A.txt", None, &big, None).unwrap_err(), TOO_LARGE);
         assert_eq!(fs::read_to_string(d.join("A.txt")).unwrap(), "small");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn line_endings_follow_the_first_line_break() {
+        let d = temp_dir();
+        fs::write(d.join("A.txt"), "one\ntwo\r\nthree").unwrap();
+        update(&d, "A.txt", None, "x\ny", None).unwrap();
+        assert_eq!(fs::read_to_string(d.join("A.txt")).unwrap(), "x\ny");
+        fs::write(d.join("B.txt"), "one\r\ntwo\nthree").unwrap();
+        update(&d, "B.txt", None, "x\ny", None).unwrap();
+        assert_eq!(fs::read_to_string(d.join("B.txt")).unwrap(), "x\r\ny");
         fs::remove_dir_all(d).unwrap();
     }
 }

@@ -53,35 +53,40 @@ pub fn on_exit_requested(app: &AppHandle, api: &ExitRequestApi) {
 }
 
 /// Before a restart: saves open note edits. The receiver says whether to go ahead (false: the
-/// user chose to keep editing, or another quit is already waiting).
-pub fn save_open_notes(app: &AppHandle) -> Receiver<bool> {
+/// user chose to keep editing). `None`: a quit is already waiting for answers.
+fn save_open_notes(app: &AppHandle) -> Option<Receiver<bool>> {
     let (tx, rx) = channel();
     let dirty = lock(&DIRTY).clone();
     let mut waiting = lock(&WAITING);
     if dirty.is_empty() {
         let _ = tx.send(true);
     } else if waiting.is_some() {
-        let _ = tx.send(false);
+        return None;
     } else {
         *waiting = Some((dirty, Then::Tell(tx)));
         drop(waiting);
         let _ = app.emit("app-will-quit", "restart");
     }
-    rx
+    Some(rx)
 }
 
 /// Before a restart: saves open note edits, waiting at most a little while, so an editor that
-/// never answers can't hold up an update or reset for good. False: don't restart.
-pub fn wait_for_saves(app: &AppHandle) -> bool {
-    match save_open_notes(app).recv_timeout(std::time::Duration::from_secs(15)) {
-        Ok(go) => go,
+/// never answers can't hold up an update or reset for good. Err: don't restart, and why.
+pub fn wait_for_saves(app: &AppHandle) -> Result<(), &'static str> {
+    const NOT_SAVED: &str = "open notes couldn't be saved first. Try again when they're saved.";
+    let Some(rx) = save_open_notes(app) else {
+        return Err("Pastora is already asking about quitting. Answer that first, then try again.");
+    };
+    match rx.recv_timeout(std::time::Duration::from_secs(15)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(NOT_SAVED),
         Err(_) => {
             // Stop waiting, so a later quit isn't taken for "asked again while waiting".
             let mut waiting = lock(&WAITING);
             if matches!(*waiting, Some((_, Then::Tell(_)))) {
                 *waiting = None;
             }
-            false
+            Err(NOT_SAVED)
         }
     }
 }

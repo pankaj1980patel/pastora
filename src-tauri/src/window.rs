@@ -257,6 +257,10 @@ pub fn open_settings(app: &AppHandle, section: Option<&str>) {
 
 /// Opens the resizable Notes window, optionally with one note selected.
 pub fn open_notes(app: &AppHandle, note: Option<&str>) {
+    open_notes_try(app, note, 10);
+}
+
+fn open_notes_try(app: &AppHandle, note: Option<&str>, tries_left: u32) {
     hide_popup(app);
     if let Some(w) = app.get_webview_window(NOTES) {
         let _ = w.show();
@@ -280,9 +284,23 @@ pub fn open_notes(app: &AppHandle, note: Option<&str>) {
         .center()
         .focused(true)
         .build();
-    if let Ok(w) = built {
-        center_on_active_screen(app, &w);
-        let _ = w.set_focus();
+    match built {
+        Ok(w) => {
+            center_on_active_screen(app, &w);
+            let _ = w.set_focus();
+        }
+        // The window just closed and is still being torn down (its label is taken): try again
+        // shortly, instead of doing nothing.
+        Err(e) if tries_left > 0 => {
+            log::warn!("notes window: {e}; trying again");
+            let app = app.clone();
+            let note = note.map(str::to_string);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                open_notes_try(&app, note.as_deref(), tries_left - 1);
+            });
+        }
+        Err(e) => log::warn!("notes window: {e}"),
     }
 }
 

@@ -208,6 +208,7 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
       setNotes(rows);
       if (wanted.current) {
         const n = rows.find((r) => r.name === wanted.current);
+        if (!n && query && !inPopup) return setOwnQuery(""); // hidden by the search: clear it (reloads)
         wanted.current = null;
         if (n) return openNote(n);
       }
@@ -345,7 +346,9 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
     await flush();
     const name = wasOpen ? draftRef.current?.name : n.name;
     if (!name) return;
-    const pinned = notes.find((x) => x.name === name)?.pinned ?? false;
+    // From the folder, not the list on screen: a save just now may have renamed the file.
+    const rows = await api.listNotes("").catch(() => notes);
+    const pinned = rows.find((x) => x.name === name)?.pinned ?? false;
     api
       .setNotePinned(name, !pinned)
       .then(() => popup?.onToast(pinned ? "Unpinned" : "Pinned"))
@@ -708,6 +711,13 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
               value={draft.body}
               readOnly={draft.readOnly}
               onChange={(e) => edit({ body: e.target.value })}
+              onKeyDown={(e) => {
+                // Tab types a tab (with undo), instead of leaving the text.
+                if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !draft.readOnly) {
+                  e.preventDefault();
+                  document.execCommand("insertText", false, "\t");
+                }
+              }}
               onBlur={() => void flush()}
               placeholder="Start writing…"
               spellCheck={false}
