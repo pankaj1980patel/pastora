@@ -243,9 +243,9 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
         }
     };
     // Save open notes first: the restart (or, on Windows, the installer) can't wait for them.
-    let saved = crate::quit::save_open_notes(app);
-    if !tauri::async_runtime::spawn_blocking(move || saved.recv().unwrap_or(false)).await.unwrap_or(false) {
-        return Err("The update wasn't installed, so your unsaved notes aren't lost. Try again when they're saved.".into());
+    let app3 = app.clone();
+    if !tauri::async_runtime::spawn_blocking(move || crate::quit::wait_for_saves(&app3)).await.unwrap_or(false) {
+        return Err("The update wasn't installed, because open notes couldn't be saved first. Try again when they're saved.".into());
     }
     set_stage(app, Stage::Installing, None);
     let app2 = app.clone();

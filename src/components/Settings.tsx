@@ -764,7 +764,7 @@ function Data() {
         </Row>
       </Group>
       <Group title="Danger zone">
-        <Row label="Reset Pastora" hint="Deletes history, pins, Secure Clips and settings, then restarts.">
+        <Row label="Reset Pastora" hint="Deletes history, pins, Secure Clips and settings, then restarts. Your notes, and which folder they're in, are kept.">
           <Button
             variant="danger"
             onClick={async () => {

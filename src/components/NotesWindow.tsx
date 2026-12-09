@@ -31,6 +31,8 @@ const fromNote = (n: Note): NoteDraft => ({
 let unsavedFromPopup: { draft: NoteDraft; error: string } | null = null;
 /** Popup Notes tabs currently open (they answer quits themselves). */
 let openPopupViews = 0;
+/** The save started when the popup's Notes tab last closed, while it runs. */
+let closingSave: Promise<boolean> | null = null;
 
 /** Quitting (or restarting for an update or reset) while edits couldn't be saved: lose them? */
 async function askToLoseEdits(error: string, why: "quit" | "restart"): Promise<boolean> {
@@ -46,8 +48,10 @@ async function askToLoseEdits(error: string, why: "quit" | "restart"): Promise<b
 // The popup's Notes tab is closed but kept edits it couldn't save: the app still waits for them
 // on quit, so try once more, and ask before losing them.
 void listen<"quit" | "restart">("app-will-quit", async (e) => {
+  if (getCurrentWindow().label !== "popup" || openPopupViews > 0) return;
+  if (closingSave) await closingSave; // the tab just closed: its save decides what's left
   const kept = unsavedFromPopup;
-  if (!kept || openPopupViews > 0) return;
+  if (!kept) return void api.quitContinue();
   try {
     await saveNote(kept.draft);
     if (unsavedFromPopup === kept) unsavedFromPopup = null;
@@ -164,7 +168,8 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
         if (key === draftKey.current && draftRef.current) {
           // Keep the file name and modified time for the next save, without losing anything typed meanwhile.
           const cur = draftRef.current;
-          const title = r.title ?? (cur.title === d.title ? d.title : cur.title);
+          // A title typed while this save ran wins (the next save renames to it).
+          const title = cur.title !== d.title ? cur.title : (r.title ?? d.title);
           setDraft({ ...cur, name: r.name, modifiedAt: r.modifiedAt, savedTitle: r.savedTitle ?? r.title ?? d.title, title });
           if (v === version.current) markDirty(false);
         }
@@ -282,10 +287,13 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
     openPopupViews++;
     return () => {
       openPopupViews--;
-      void flush().then((ok) => {
+      const save = flush().then((ok) => {
         if (ok) void api.notesDirty(false).catch(() => {});
         else if (draftRef.current) unsavedFromPopup = { draft: draftRef.current, error: lastError.current };
+        if (closingSave === save) closingSave = null;
+        return ok;
       });
+      closingSave = save;
     };
   }, []);
 
@@ -346,6 +354,8 @@ export function NotesView({ settings, popup }: { settings: Settings; popup?: Pop
 
   const remove = async (name: string | null) => {
     const ok = await flush();
+    // The open note's newest text isn't saved: trashing the file would keep only an older version.
+    if (!ok && (!name || currentName(name) === draftRef.current?.name)) return;
     if (!name) {
       // A new note: once saved it has a file, which goes to the Trash like any other, so
       // nothing typed is lost for good. Not saved (and not empty): keep it on screen.

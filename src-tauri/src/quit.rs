@@ -70,6 +70,22 @@ pub fn save_open_notes(app: &AppHandle) -> Receiver<bool> {
     rx
 }
 
+/// Before a restart: saves open note edits, waiting at most a little while, so an editor that
+/// never answers can't hold up an update or reset for good. False: don't restart.
+pub fn wait_for_saves(app: &AppHandle) -> bool {
+    match save_open_notes(app).recv_timeout(std::time::Duration::from_secs(15)) {
+        Ok(go) => go,
+        Err(_) => {
+            // Stop waiting, so a later quit isn't taken for "asked again while waiting".
+            let mut waiting = lock(&WAITING);
+            if matches!(*waiting, Some((_, Then::Tell(_)))) {
+                *waiting = None;
+            }
+            false
+        }
+    }
+}
+
 /// A window no longer holds up a waiting quit; the quit goes ahead once no window does.
 fn release(app: &AppHandle, label: &str) {
     let mut waiting = lock(&WAITING);

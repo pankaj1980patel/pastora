@@ -820,16 +820,21 @@ pub fn import_data(app: AppHandle, path: String) -> Res<usize> {
 #[tauri::command(async)]
 pub fn reset_all(app: AppHandle) -> Res<()> {
     // Notes aren't erased, but edits not yet saved would be lost in the restart.
-    if !crate::quit::save_open_notes(&app).recv().unwrap_or(false) {
-        return Err("Pastora wasn't reset, so your unsaved notes aren't lost. Try again when they're saved.".into());
+    if !crate::quit::wait_for_saves(&app) {
+        return Err("Pastora wasn't reset, because open notes couldn't be saved first. Try again when they're saved.".into());
     }
     let st = state(&app);
+    // Notes are the user's files and aren't erased: keep pointing at their folder.
+    let notes_dir = st.settings().notes_dir;
     actions::lock_vault(&app);
     {
         let db = st.db();
         let _ = db.execute_batch(
             "DELETE FROM clips; DELETE FROM pins; DELETE FROM vault_entries; DELETE FROM vault_meta; DELETE FROM settings;",
         );
+        if !notes_dir.is_empty() {
+            let _ = settings::save(&db, &Settings { notes_dir, ..Default::default() });
+        }
     }
     keychain::delete();
     let _ = std::fs::remove_dir_all(&st.images_dir);

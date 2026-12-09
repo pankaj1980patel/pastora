@@ -142,6 +142,12 @@ impl Settings {
         if !["menubar", "cursor", "center"].contains(&self.popup_position.as_str()) {
             self.popup_position = "menubar".into();
         }
+        // Only a full path: a relative one (e.g. from an imported file) would depend on where
+        // the app was started from. Empty means the default folder.
+        self.notes_dir = self.notes_dir.trim().to_string();
+        if !std::path::Path::new(&self.notes_dir).is_absolute() {
+            self.notes_dir.clear();
+        }
         self
     }
 
@@ -206,5 +212,19 @@ mod tests {
         let l = load(&conn);
         assert_eq!(l.history_limit, 7);
         assert_eq!(l.auto_lock_minutes, 5);
+    }
+}
+
+#[cfg(test)]
+mod notes_dir_tests {
+    use super::*;
+
+    #[test]
+    fn notes_dir_must_be_a_full_path() {
+        let s = |d: &str| Settings { notes_dir: d.into(), ..Default::default() }.sanitize().notes_dir;
+        assert_eq!(s("Notes"), "");
+        assert_eq!(s("../x"), "");
+        assert_eq!(s("  /Users/me/Notes "), "/Users/me/Notes");
+        assert_eq!(s(""), "");
     }
 }
