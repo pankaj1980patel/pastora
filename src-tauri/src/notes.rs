@@ -864,6 +864,11 @@ mod tests {
         fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
     }
 
+    // Unix only: it catches the edit through the inode and change time. Windows exposes neither
+    // (std gives no change time), and this test sets the modified time back on purpose; in real
+    // use NTFS times are precise to 100 ns, and files changed in the last few seconds are always
+    // read again.
+    #[cfg(unix)]
     #[test]
     fn same_size_edit_in_the_same_tick_is_seen() {
         let d = temp_dir();

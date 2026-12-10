@@ -224,7 +224,12 @@ mod notes_dir_tests {
         let s = |d: &str| Settings { notes_dir: d.into(), ..Default::default() }.sanitize().notes_dir;
         assert_eq!(s("Notes"), "");
         assert_eq!(s("../x"), "");
+        #[cfg(unix)]
         assert_eq!(s("  /Users/me/Notes "), "/Users/me/Notes");
+        #[cfg(windows)]
+        assert_eq!(s("  C:\\Users\\me\\Notes "), "C:\\Users\\me\\Notes");
+        #[cfg(windows)]
+        assert_eq!(s("/Users/me/Notes"), ""); // no drive: not a full path on Windows
         assert_eq!(s(""), "");
     }
 }
